@@ -209,7 +209,7 @@ fun SettingsScreen(vm: StreamViewModel) {
                             }
                         }
                         else -> TextButton(onClick = { vm.downloadModel(model.id) }) {
-                            Text("${model.approxMb} Mo", maxLines = 1)
+                            Text("Télécharger · ${model.approxMb} Mo", maxLines = 1)
                         }
                     }
                 }
