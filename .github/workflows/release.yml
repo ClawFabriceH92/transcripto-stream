@@ -46,7 +46,7 @@ jobs:
           mkdir -p app/src/main/assets/speaker
           curl -fsSL --retry 3 --retry-connrefused -o app/src/main/assets/speaker/wespeaker_voxceleb_campplus.onnx \
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_CAM++.onnx"
-          echo "c46fad10b5f81e1aa4a60c162714208577093655076c5450f8c469e522ec54ef  app/src/main/assets/speaker/wespeaker_voxceleb_campplus.onnx" | sha256sum -c -
+          echo "00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833  app/src/main/assets/speaker/wespeaker_voxceleb_campplus.onnx" | sha256sum -c -
 
       - name: Build APK release signé
         env:
