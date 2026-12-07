@@ -3,6 +3,7 @@ package com.transcripto.stream.audio
 import android.util.Log
 import com.transcripto.stream.stt.StreamResult
 import com.transcripto.stream.stt.VoiceCommands
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +16,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.sqrt
@@ -91,6 +93,13 @@ class LiveTranscriber(
 
     private var loopJob: Job? = null
 
+    /** Prompt figé de la session : permet de relancer la boucle après une pause. */
+    private var lastPrompt: String? = null
+
+    /** Arrêt demandé : la boucle termine l'itération en cours puis s'arrête (pas d'annulation sèche). */
+    @Volatile
+    private var stopping = false
+
     // ---- Ring buffer (WINDOW_SECONDS + marge) ----
     private val ringSize = SAMPLE_RATE * (WINDOW_SECONDS + OVERLAP_SECONDS)
     private val ring = ShortArray(ringSize)
@@ -142,20 +151,56 @@ class LiveTranscriber(
 
     /** Lance la boucle de transcription ; [prompt] = vocabulaire personnalisé (figé pour la session). */
     fun start(prompt: String) {
+        lastPrompt = prompt
+        stopping = false
         loopJob?.cancel()
         loopJob = scope.launch {
             while (isActive) {
+                // Arrêt demandé : on sort sans prélever une fenêtre de plus
+                if (stopping) break
                 // VAD neuronale : réaction rapide à la fin d'une phrase ; sinon tic d'une seconde
                 delay(if (neural) VAD_TICK_MS else TICK_MS)
-                tick(prompt)
+                if (stopping) break
+                try {
+                    tick(prompt)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    // Une exception du moteur ou de la fusion ne doit jamais tuer la boucle
+                    // en silence : l'utilisateur est prévenu, la session continue.
+                    Log.e(TAG, "boucle de transcription : ${t.message}", t)
+                    onError("Transcription interrompue : ${t.message ?: t.javaClass.simpleName}")
+                    delay(500)
+                }
             }
         }
     }
 
     /** Arrête la boucle ; ferme la VAD si le réglage a été désactivé pendant l'enregistrement. */
     fun stop() {
+        stopping = true
         loopJob?.cancel()
         loopJob = null
+        if (!settings.vadSilero) {
+            vad?.close()
+            vad = null
+        }
+    }
+
+    /**
+     * Arrêt propre : laisse la fenêtre en cours se terminer (jusqu'à [timeoutMs]) pour
+     * ne pas perdre les dernières secondes transcrites, puis annule. À appeler depuis
+     * une coroutine d'E/S avant d'écrire le `.txt` final.
+     */
+    suspend fun stopGracefully(timeoutMs: Long = 3_000L) {
+        stopping = true
+        val job = loopJob
+        loopJob = null
+        if (job != null) {
+            withTimeoutOrNull(timeoutMs) { job.join() }
+            job.cancel()
+        }
+        stopping = false
         if (!settings.vadSilero) {
             vad?.close()
             vad = null
@@ -171,6 +216,10 @@ class LiveTranscriber(
         paused = false
         resetRing()
         resetVadState()
+        // La boucle a pu mourir (erreur moteur, annulation) : on la relance, sinon
+        // l'interface afficherait « Enregistrement » sans plus rien transcrire.
+        val prompt = lastPrompt
+        if (prompt != null && loopJob?.isActive != true) start(prompt)
     }
 
     /** Libère la VAD (fin de vie du ViewModel). */
@@ -218,6 +267,14 @@ class LiveTranscriber(
         transcribing = true
         val res = try {
             lock.withLock { engine.transcribe(pcm, settings.language, prompt) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            // Le moteur peut lever (JNI, JSON, verrou) : sans ce filet, l'exception
+            // remontait à la boucle et l'arrêtait définitivement.
+            Log.e(TAG, "moteur de transcription : ${t.message}", t)
+            onError("Transcription impossible : ${t.message ?: t.javaClass.simpleName}")
+            return
         } finally {
             transcribing = false
         }
@@ -231,25 +288,12 @@ class LiveTranscriber(
     }
 
     private fun mergeLive(full: String) {
-        val cleaned = full.trim()
-        // Les marqueurs [⭐ mm:ss] ne viennent pas de Whisper : on les exclut du
-        // suffixe de recoupement, sinon plus rien ne matche et le texte se duplique.
-        val words = validatedText.split(" ").filter { it.isNotBlank() && !it.contains("⭐") }
-        var matched = 0
-        val maxMatch = minOf(words.size, 8)
-        for (n in maxMatch downTo 1) {
-            val suffix = words.takeLast(n).joinToString(" ")
-            if (suffix.isNotBlank() && cleaned.startsWith(suffix)) {
-                matched = suffix.length
-                break
-            }
-        }
-        val extra = if (matched > 0) cleaned.substring(matched).trim() else cleaned
-        if (extra.isNotEmpty()) {
-            // validatedText reste BRUT : le recoupement ci-dessus compare aux mots
-            // exacts sortis de Whisper — stocker du texte transformé par la dictée
-            // casserait le suffixe et dupliquerait le texte à chaque fenêtre.
-            validatedText = (validatedText.trim() + " " + extra).trim()
+        val merged = LiveTextMerge.merge(validatedText, full)
+        if (merged != validatedText) {
+            // validatedText reste BRUT : le recoupement compare aux mots exacts sortis
+            // de Whisper — stocker du texte transformé par la dictée casserait le
+            // suffixe et dupliquerait le texte à chaque fenêtre.
+            validatedText = merged
             _liveText.value = displayText()
         }
     }
@@ -407,6 +451,9 @@ class LiveTranscriber(
         } catch (t: Throwable) {
             Log.e(TAG, "VAD : ${t.message} — repli sur le seuil de volume")
             vadHealthy = false
+            // Repli fonctionnel, mais l'utilisateur doit savoir que la détection de
+            // parole est dégradée (et le journal permet de diagnostiquer).
+            onError("Détection de parole indisponible — repli sur le seuil de volume")
         }
     }
 

@@ -17,6 +17,7 @@
     <string name="s_chiffre">Chiffré</string>
     <string name="s_confirmer">Confirmer</string>
     <string name="s_confirmer_le_pin">Confirmer le PIN</string>
+    <string name="s_conservation_en_attente">Conservation du texte en attente…</string>
     <string name="s_copier">Copier</string>
     <string name="s_copier_le_texte">Copier le texte</string>
     <string name="s_corriger">Corriger</string>
@@ -28,6 +29,7 @@
     <string name="s_dossier">Dossier</string>
     <string name="s_dossier_client">Dossier / client</string>
     <string name="s_dossier_client_facultatif">Dossier / client (facultatif)</string>
+    <string name="s_finalisation">Finalisation…</string>
     <string name="s_echeance_facultatif">Échéance (facultatif)</string>
     <string name="s_effacer">Effacer</string>
     <string name="s_effacer_la_recherche">Effacer la recherche</string>
@@ -78,6 +80,12 @@
     <string name="s_reglages">Réglages</string>
     <string name="s_renommer">Renommer</string>
     <string name="s_renommer_l_enregistrement">Renommer l\'enregistrement</string>
+    <string name="s_recuperer_la_session">Récupérer la session</string>
+    <string name="s_session_interrompue">Session interrompue</string>
+    <string name="s_session_interrompue_message">Une transcription du %1$s (%2$d caractères) n\'a pas été finalisée. La récupérer ?</string>
+    <string name="s_transcription_conservee">Transcription conservée</string>
+    <string name="s_transcription_conservee_a">Transcription conservée · %1$s</string>
+    <string name="s_transcription_conservee_liste">Transcription conservée en direct · dernière sauvegarde %1$s</string>
     <string name="s_renommer_le_dossier">Renommer le dossier</string>
     <string name="s_restaurer">Restaurer</string>
     <string name="s_retirer">Retirer</string>
@@ -110,6 +118,7 @@
     <string name="m_chapitrage_impossible_t_message">Chapitrage impossible : %1$s</string>
     <string name="m_chiffrement_du_texte_impossible">Chiffrement du texte impossible — transcription conservée en clair</string>
     <string name="m_chiffrement_impossible_wav_conserve_en">Chiffrement impossible — WAV conservé en clair</string>
+    <string name="m_conservation_impossible">Conservation de la transcription impossible — vérifie l\'espace disque</string>
     <string name="m_correction_impossible_segments">Correction impossible (segments introuvables)</string>
     <string name="m_espace_insuffisant_usablemb_mo_libres">Espace insuffisant (%1$s Mo libres, %2$s Mo requis)</string>
     <string name="m_import_audio_en_cours_reessaie_dans_un">Import audio en cours — réessaie dans un instant</string>
@@ -128,6 +137,10 @@
     <string name="m_operation_en_cours_reessaie_ensuite">Opération en cours — réessaie ensuite</string>
     <string name="m_passage_corrige">Passage corrigé</string>
     <string name="m_renommage_impossible">Renommage impossible</string>
+    <string name="m_finalisation_en_cours_attends">Finalisation de l\'enregistrement en cours — réessaie dans un instant</string>
+    <string name="m_finalisation_impossible">Finalisation impossible : %1$s</string>
+    <string name="m_recuperation_impossible">Récupération impossible : %1$s</string>
+    <string name="m_session_recuperee">Session récupérée : %1$s</string>
     <string name="m_restauration_impossible_pendant_une">Restauration impossible pendant une opération en cours</string>
     <string name="m_sauvegarde_en_cours_reessaie_quand_elle">Sauvegarde en cours — réessaie quand elle est terminée</string>
     <string name="m_sauvegarde_impossible_pendant_une">Sauvegarde impossible pendant une opération en cours</string>

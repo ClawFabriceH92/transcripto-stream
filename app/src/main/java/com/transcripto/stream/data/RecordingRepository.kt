@@ -1,13 +1,11 @@
 package com.transcripto.stream.data
 
 import android.util.Log
+import com.transcripto.stream.audio.WavFileWriter
 import com.transcripto.stream.export.TranscriptExporter
 import com.transcripto.stream.stt.SegmentData
 import com.transcripto.stream.stt.StreamResult
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * Dépôt des enregistrements : un dossier plat où chaque enregistrement est un
@@ -24,7 +22,6 @@ class RecordingRepository(private val root: File) {
         val CLOCK_TAG = Regex("\\[\\d{1,2}:\\d{2}(?::\\d{2})?\\] ")
         val HASH_LINE = Regex("SHA-256 \\(PCM\\) : ([0-9a-f]{64})")
         private const val HEADER_END = "----\n"
-        private val TXT_DATE_FORMAT = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
 
         /** Transcription seule d'un contenu .txt (après l'en-tête). */
         fun bodyOf(content: String): String = content.substringAfter(HEADER_END).trim()
@@ -235,19 +232,93 @@ class RecordingRepository(private val root: File) {
                 null // ancien .txt illisible (clé perdue, fichier altéré) : on réécrit sans empreinte
             }
             val date = if (audioFile.exists()) audioFile.lastModified() else System.currentTimeMillis()
-            val sb = StringBuilder()
-            sb.append("Transcripto Stream\n")
-            sb.append("Date : ").append(TXT_DATE_FORMAT.format(Date(date))).append("\n")
-            sb.append("Durée : ").append(TranscriptExporter.formatHms(durationMs)).append("\n")
-            if (audioFile.extension == "enc") sb.append("Chiffré : oui\n")
-            if (hash != null) sb.append("SHA-256 (PCM) : ").append(hash).append("\n")
-            sb.append(HEADER_END).append("\n")
-            sb.append(text)
-            return TextVault.write(txt, sb.toString())
+            val document = LiveTranscript.document(
+                text = text,
+                startedAtMs = date,
+                durationMs = durationMs,
+                sha256 = hash,
+                encrypted = audioFile.extension == "enc",
+            )
+            return TextVault.write(txt, document)
         } catch (e: Exception) {
+            // Un échec d'écriture ne doit jamais être signalé comme un succès :
+            // l'appelant propose alors de récupérer la session (marqueur « en cours »).
             Log.e(TAG, "writeTranscriptFile: ${e.message}")
-            return true
+            return false
         }
+    }
+
+    /**
+     * Instantané d'une session en cours (toutes les 5-10 s et à chaque marqueur) :
+     * en-tête avec « En cours : oui », **sans relire** le fichier existant et sans
+     * empreinte PCM ([com.transcripto.stream.audio.PcmDigest.hex] finalise le digest).
+     * Retourne false si l'écriture a échoué.
+     */
+    fun writeLiveTranscript(txt: File, text: String, startedAtMs: Long, durationMs: Long): Boolean = try {
+        TextVault.write(txt, LiveTranscript.document(text, startedAtMs, durationMs, inProgress = true))
+        true
+    } catch (e: Exception) {
+        Log.e(TAG, "writeLiveTranscript: ${e.message}")
+        false
+    }
+
+    /**
+     * Sessions laissées « en cours » par une mort du process. Seuls les fichiers de
+     * travail `rec_*` sont examinés : aucun déchiffrement des enregistrements normaux.
+     */
+    fun interruptedSessions(): List<InterruptedRecording> {
+        val files = dir.listFiles()?.filter { it.isFile } ?: return emptyList()
+        val byBase = LinkedHashMap<String, InterruptedRecording>()
+        for (f in files) {
+            val base = RecordingNames.baseName(f.name)
+            if (!base.startsWith(LiveTranscript.WORKING_PREFIX)) continue
+            if (!f.name.endsWith(".txt")) continue
+            val content = try {
+                TextVault.read(f)
+            } catch (e: Exception) {
+                continue // texte illisible (clé perdue) : rien à récupérer
+            }
+            if (!LiveTranscript.isInProgress(content)) continue
+            val audio = files.firstOrNull { it.name == "$base.wav" || it.name == "$base.wav.enc" }
+            val started = LiveTranscript.startedAtFromWorkingName(f.name) ?: f.lastModified()
+            byBase[base] = InterruptedRecording(f, audio, started, bodyOf(content))
+        }
+        // WAV de travail sans .txt : mort avant la première sauvegarde du texte.
+        for (f in files) {
+            if (!RecordingNames.isAudio(f.name)) continue
+            val base = RecordingNames.baseName(f.name)
+            if (!base.startsWith(LiveTranscript.WORKING_PREFIX) || byBase.containsKey(base)) continue
+            val started = LiveTranscript.startedAtFromWorkingName(f.name) ?: f.lastModified()
+            byBase[base] = InterruptedRecording(null, f, started, "")
+        }
+        return byBase.values.sortedByDescending { it.startedAtMs }
+    }
+
+    /**
+     * Finalise une session interrompue : répare le header WAV, retire la mention
+     * « en cours » et renomme avec la date début-fin. Retourne le fichier final,
+     * ou null si la session n'existe plus. Ne détruit rien en cas d'échec : le
+     * fichier de travail reste lisible et sera reproposé au prochain démarrage.
+     */
+    fun finalizeInterrupted(session: InterruptedRecording, endedAtMs: Long = System.currentTimeMillis()): File? {
+        val audio = session.audioFile?.takeIf { it.exists() }
+        val txt = session.textFile?.takeIf { it.exists() }
+        if (audio == null && txt == null) return null
+        // Header WAV jamais refermé (dataSize = 0) : taille déduite du fichier.
+        if (audio != null) WavFileWriter.repair(audio)
+        val content = txt?.let { try { TextVault.read(it) } catch (e: Exception) { null } }
+        val body = content?.let { bodyOf(it) } ?: session.text
+        val durationMs = audio?.let { durationMsOf(it) }
+            ?: content?.let { TranscriptExporter.parseDurationMs(it) }
+            ?: 0L
+        val base = uniqueBase(LiveTranscript.defaultBase(session.startedAtMs, endedAtMs))
+        val source = audio ?: txt!!
+        val finalFile = when (val r = rename(source, base)) {
+            is RenameResult.Renamed -> r.dest
+            else -> source // renommage impossible : on garde le nom de travail, le texte reste lisible
+        }
+        if (body.isNotBlank()) writeTranscriptFile(finalFile, body, durationMs)
+        return finalFile
     }
 
     /**
@@ -375,9 +446,30 @@ class RecordingRepository(private val root: File) {
 
     // ---- Liste ----
 
+    /**
+     * Fichier d'une session encore en cours : nom de travail `rec_` **et** marqueur
+     * « En cours » (ou aucun `.txt` encore écrit). Un `rec_*` dont le renommage a
+     * échoué mais dont l'en-tête est définitif reste ainsi visible dans la liste.
+     */
+    private fun isWorkingFile(f: File): Boolean {
+        if (!(RecordingNames.isAudio(f.name) || RecordingNames.isTextOnly(f.name))) return false
+        if (!RecordingNames.baseName(f.name).startsWith(LiveTranscript.WORKING_PREFIX)) return false
+        val txt = RecordingNames.txtSibling(f)
+        if (!txt.exists()) return true
+        return try {
+            LiveTranscript.isInProgress(TextVault.read(txt))
+        } catch (e: Exception) {
+            true // illisible : ne pas exposer un fichier peut-être en cours d'écriture
+        }
+    }
+
     /** Tous les enregistrements (audio + texte seul), du plus récent au plus ancien. */
     fun list(): RecordingListing {
-        val files = dir.listFiles()?.toList() ?: emptyList()
+        val all = dir.listFiles()?.toList() ?: emptyList()
+        // Une session en cours (fichier de travail « rec_… » encore marqué « En cours »)
+        // n'est pas un enregistrement : elle apparaît dans le bandeau de l'écran liste
+        // et sera récupérée au démarrage si le process meurt.
+        val files = all.filterNot { isWorkingFile(it) }
         val audio = files.filter { RecordingNames.isAudio(it.name) }
         val audioBases = audio.map { RecordingNames.baseName(it.name) }.toSet()
         // .txt hérités v0.2.x (« base.wav.txt » à côté de « base.wav.enc »)

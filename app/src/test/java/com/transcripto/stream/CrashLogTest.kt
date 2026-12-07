@@ -52,6 +52,17 @@ class CrashLogTest {
         assertNotNull(CrashLog.file(context))
     }
 
+    @Test
+    fun nonFatalNoteIsRecordedWithTagAndMessage() {
+        CrashLog.note(context, "StreamVM", "Transcription interrompue : test", IllegalStateException("cause"))
+        val log = CrashLog.read(context)
+        assertEquals(1, CrashLog.count(context))
+        assertTrue(log, log.startsWith("=== "))
+        assertTrue(log, log.contains(" · StreamVM"))
+        assertTrue(log, log.contains("Transcription interrompue : test"))
+        assertTrue(log, log.contains("java.lang.IllegalStateException: cause"))
+    }
+
     private fun deep(n: Int): Nothing = if (n == 0) throw IllegalArgumentException("tout en bas", ArithmeticException("origine")) else deep(n - 1)
 
     @Test

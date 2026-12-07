@@ -1,3 +1,18 @@
+# Transcripto Stream v0.15.2
+
+APK **complet et signé** (binaires whisper.cpp + modèle Base embarqués).
+
+## Correctif v0.15.2 — la transcription est conservée pendant l'enregistrement
+
+- **Conservation instantanée** : le texte est sauvegardé toutes les 7 secondes pendant la session (premier instantané à 2 secondes), à chaque marqueur ⚑ et à la mise en pause. Un plantage, une fermeture forcée ou une batterie vide ne coûtent plus la réunion entière. Le fichier de travail est nommé `rec_<horodatage>` et reste lisible par les versions précédentes.
+- **Indicateur visible** : « Transcription conservée · 14:32:05 » s'affiche sur l'écran d'enregistrement, avec l'heure du dernier instantané, et un bandeau équivalent apparaît dans la liste. En cas d'échec d'écriture, l'indicateur passe en rouge et l'incident est journalisé.
+- **Récupération au démarrage** : si une session a été interrompue, l'app propose de la récupérer, répare l'en-tête WAV et finalise l'enregistrement avec un nom daté.
+- **Fin d'enregistrement fiable** : la dernière fenêtre audio est transcrite avant la fermeture (plus de perte des dernières secondes), l'arrêt ne bloque plus l'interface, le chiffrement du WAV et l'écriture du texte passent en arrière-plan.
+- **Fusion du texte corrigée** : le recoupement entre deux fenêtres ignore désormais la casse et la ponctuation, ce qui supprime les phrases dupliquées à chaque fin de phrase.
+- **Moteur Google** : une erreur réseau ou un service occupé ne laisse plus l'écran sur « Enregistrement » alors que plus rien n'est transcrit. La session s'arrête avec un message explicite, et les relances sont espacées.
+- **Robustesse** : la boucle de transcription est protégée contre les exceptions du moteur, toute erreur non fatale est notée dans le journal des incidents, et un double appui sur « Arrêter » ne crée plus un second enregistrement.
+- Tests : 181 tests JVM, dont 22 nouveaux sur la conservation, la fusion, la réparation WAV et la récupération de session.
+
 # Transcripto Stream v0.15.1
 
 APK **complet et signé** (binaires whisper.cpp + modèle Base embarqués).

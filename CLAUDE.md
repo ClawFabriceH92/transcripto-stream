@@ -8,9 +8,12 @@ messages en français.
 
 ## Ce qu'il faut savoir avant de toucher au code
 
-- **Pas de SDK Android dans l'environnement de session** (`dl.google.com` bloqué) :
-  la CI GitHub Actions (`.github/workflows/ci.yml`) est la seule compilation.
-  Elle enchaîne `assembleDebug`, `testDebugUnitTest` et `assembleRelease` (R8).
+- **SDK Android disponible sur ARGOS dans `/opt/android-sdk`** (vérifié le 07/12/2026,
+  contrairement à ce qu'indiquaient les notes précédentes) : compiler en local avec
+  `export ANDROID_HOME=/opt/android-sdk ANDROID_SDK_ROOT=/opt/android-sdk` puis
+  `./gradlew :app:testDebugUnitTest` ou `:app:assembleDebug`. La CI GitHub Actions
+  (`.github/workflows/ci.yml`) reste la référence pour la release signée : elle enchaîne
+  `assembleDebug`, `testDebugUnitTest` et `assembleRelease` (R8).
   En cas d'échec, un extrait des erreurs est publié en **commentaire de commit**,
   lisible anonymement : `GET /repos/{owner}/{repo}/commits/{sha}/comments`.
   État des runs : `GET /repos/{owner}/{repo}/actions/runs?branch=<branche>&per_page=3`.

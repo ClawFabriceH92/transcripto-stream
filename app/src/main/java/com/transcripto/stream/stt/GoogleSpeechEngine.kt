@@ -3,6 +3,8 @@ package com.transcripto.stream.stt
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -17,6 +19,8 @@ import android.util.Log
  * téléchargé dans les réglages du téléphone.
  *
  * Le moteur relance automatiquement une session à chaque résultat final → flux continu.
+ * Les erreurs transitoires sont réessayées avec un court délai : une relance immédiate
+ * en boucle chaude saturait le service et pouvait arrêter la session sans prévenir.
  */
 class GoogleSpeechEngine(
     private val context: Context,
@@ -30,11 +34,23 @@ class GoogleSpeechEngine(
     companion object {
         private const val TAG = "GoogleSpeech"
         private const val MAX_RESTARTS_ON_BUSY = 5
+        /** Erreurs consécutives (moteur occupé, client, serveur) avant d'abandonner. */
+        private const val MAX_CONSECUTIVE_ERRORS = 4
+        private const val RETRY_DELAY_MS = 400L
+        private const val SILENCE_RETRY_DELAY_MS = 250L
     }
+
+    private val handler = Handler(Looper.getMainLooper())
 
     private var recognizer: SpeechRecognizer? = null
     @Volatile private var running = false
     private var busyRestarts = 0
+    private var consecutiveErrors = 0
+
+    /** Relance différée (jamais depuis le callback d'erreur directement). */
+    private val restart = Runnable {
+        if (running) startListening()
+    }
 
     fun start(): Boolean {
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
@@ -49,12 +65,15 @@ class GoogleSpeechEngine(
         }
         recognizer?.setRecognitionListener(listener)
         running = true
+        busyRestarts = 0
+        consecutiveErrors = 0
         startListening()
         return true
     }
 
     fun stop() {
         running = false
+        handler.removeCallbacks(restart)
         try {
             recognizer?.stopListening()
             recognizer?.destroy()
@@ -65,6 +84,7 @@ class GoogleSpeechEngine(
     /** Met en pause : arrête l'écoute en cours (le texte déjà validé reste). */
     fun pause() {
         running = false
+        handler.removeCallbacks(restart)
         try {
             recognizer?.stopListening()
         } catch (_: Exception) {}
@@ -75,11 +95,13 @@ class GoogleSpeechEngine(
         if (recognizer == null) return
         running = true
         busyRestarts = 0
+        consecutiveErrors = 0
         startListening()
     }
 
     private fun startListening() {
         if (!running) return
+        handler.removeCallbacks(restart)
         try {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(
@@ -106,8 +128,28 @@ class GoogleSpeechEngine(
         }
     }
 
+    /** Relance différée tant que la session tourne ; abandonne et prévient après trop d'échecs. */
+    private fun retry(error: Int, delayMs: Long = RETRY_DELAY_MS, counts: Boolean = true) {
+        if (!running) return
+        if (counts) {
+            if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+                running = false
+                handler.removeCallbacks(restart)
+                onError("La reconnaissance s'est arrêtée (code $error)")
+                return
+            }
+            consecutiveErrors++
+        }
+        handler.removeCallbacks(restart)
+        handler.postDelayed(restart, delayMs)
+    }
+
     private val listener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onReadyForSpeech(params: Bundle?) {
+            // Session réellement démarrée : les échecs précédents ne comptent plus
+            consecutiveErrors = 0
+            busyRestarts = 0
+        }
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
@@ -118,7 +160,7 @@ class GoogleSpeechEngine(
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()
                 ?: ""
-            onPartial(text)
+            if (running) onPartial(text)
         }
 
         override fun onResults(results: Bundle?) {
@@ -126,43 +168,48 @@ class GoogleSpeechEngine(
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()
                 ?: ""
-            if (text.isNotBlank()) onFinal(text)
-            busyRestarts = 0
+            if (text.isNotBlank()) {
+                onFinal(text)
+                consecutiveErrors = 0
+                busyRestarts = 0
+            }
             if (running) startListening() // flux continu
         }
 
         override fun onError(error: Int) {
+            if (!running) return // arrêt ou pause demandés : l'erreur est la conséquence
             when (error) {
+                // Silence : on relance sans compter comme un échec (jamais de boucle chaude)
                 SpeechRecognizer.ERROR_NO_MATCH,
                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
-                -> if (running) startListening() // silence : on relance
+                -> retry(error, SILENCE_RETRY_DELAY_MS, counts = false)
 
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                    if (running && busyRestarts < MAX_RESTARTS_ON_BUSY) {
+                    if (busyRestarts < MAX_RESTARTS_ON_BUSY) {
                         busyRestarts++
-                        startListening()
-                    } else if (running) {
-                        onError("Moteur occupé")
+                        retry(error, RETRY_DELAY_MS)
+                    } else {
                         running = false
+                        handler.removeCallbacks(restart)
+                        onError("Moteur de reconnaissance occupé — relance l'enregistrement")
                     }
                 }
 
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                    onError("Permission micro manquante")
                     running = false
+                    handler.removeCallbacks(restart)
+                    onError("Permission micro manquante")
                 }
 
                 SpeechRecognizer.ERROR_NETWORK,
                 SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
                 -> {
-                    onError("Réseau requis (ou pack de langue hors-ligne non téléchargé)")
                     running = false
+                    handler.removeCallbacks(restart)
+                    onError("Réseau requis (ou pack de langue hors-ligne non téléchargé)")
                 }
 
-                else -> {
-                    onError("Erreur reconnaissance (code $error)")
-                    running = false
-                }
+                else -> retry(error)
             }
         }
 

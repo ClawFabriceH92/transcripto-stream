@@ -189,4 +189,44 @@ class LiveTranscriberTest {
         assertEquals("", t.liveText.value)
         assertFalse(t.tick(""))
     }
+
+    @Test
+    fun gracefulStopKeepsTheWindowInFlight() = runBlocking {
+        val engine = object : WindowTranscriber {
+            override suspend fun transcribe(pcm: ByteArray, language: String, prompt: String): StreamResult {
+                kotlinx.coroutines.delay(600) // inférence en cours au moment de l'arrêt
+                return StreamResult("fin de réunion", emptyList())
+            }
+        }
+        val t = transcriber(engine, Settings())
+        feed(t, 600, voice = true)
+        t.start("")
+        kotlinx.coroutines.delay(1_100) // la boucle a prélevé et transcrit
+        t.stopGracefully(3_000)
+        // La fenêtre en cours a été attendue : les dernières secondes ne sont pas perdues
+        assertEquals("fin de réunion", t.liveText.value)
+        assertEquals(1, t.windowCount.value)
+    }
+
+    @Test
+    fun engineExceptionIsReportedAndTheLoopKeepsTranscribing() = runBlocking {
+        var calls = 0
+        val engine = object : WindowTranscriber {
+            override suspend fun transcribe(pcm: ByteArray, language: String, prompt: String): StreamResult {
+                calls++
+                if (calls == 1) throw IllegalStateException("JNI indisponible")
+                return StreamResult("bonjour", emptyList())
+            }
+        }
+        val t = transcriber(engine, Settings())
+        feed(t, 600, voice = true)
+        assertTrue("la fenêtre a bien été envoyée", t.tick(""))
+        assertTrue(errors.any { it.contains("JNI indisponible") })
+        assertEquals("", t.liveText.value)
+        // La boucle survit : la fenêtre suivante est transcrite normalement
+        feed(t, 600, voice = true)
+        assertTrue(t.tick(""))
+        assertEquals("bonjour", t.liveText.value)
+        assertEquals(1, t.windowCount.value)
+    }
 }

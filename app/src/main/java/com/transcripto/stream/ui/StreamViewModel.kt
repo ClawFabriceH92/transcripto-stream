@@ -11,6 +11,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.transcripto.stream.R
 import com.transcripto.stream.BatchState
+import com.transcripto.stream.CrashLog
 import com.transcripto.stream.RecordingService
 import com.transcripto.stream.RecordingState
 import com.transcripto.stream.audio.AudioFocusGuard
@@ -33,6 +34,8 @@ import com.transcripto.stream.data.BackupCrypto
 import com.transcripto.stream.data.BackupManager
 import com.transcripto.stream.data.Chapter
 import com.transcripto.stream.data.CryptoManager
+import com.transcripto.stream.data.InterruptedRecording
+import com.transcripto.stream.data.LiveTranscript
 import com.transcripto.stream.data.RecordingItem
 import com.transcripto.stream.data.RecordingNames
 import com.transcripto.stream.data.RecordingRepository
@@ -61,8 +64,11 @@ import com.transcripto.stream.summary.OllamaSummarizer
 import com.transcripto.stream.summary.QaTurn
 import com.transcripto.stream.summary.SdkClaudeTransport
 import com.transcripto.stream.stt.WhisperStreamEngine
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -72,6 +78,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -102,7 +109,6 @@ class StreamViewModel(
         private const val SAMPLE_RATE = LiveTranscriber.SAMPLE_RATE
         private const val SEARCH_DEBOUNCE_MS = 150L
         private val REC_DATE_FORMAT = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
-        private val REC_START_END_FORMAT = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US)
     }
 
     val settings = SettingsStore(appContext)
@@ -180,6 +186,23 @@ class StreamViewModel(
 
     private val _lastRecording = MutableStateFlow<File?>(null)
     val lastRecording: StateFlow<File?> = _lastRecording.asStateFlow()
+
+    // ---- Conservation du texte pendant l'enregistrement (visible dans l'interface) ----
+    /** Heure du dernier instantané écrit sur disque (null tant que rien n'est conservé). */
+    private val _liveSavedAt = MutableStateFlow<Long?>(null)
+    val liveSavedAt: StateFlow<Long?> = _liveSavedAt.asStateFlow()
+
+    /** Dernière erreur de conservation (stockage, clé) — affichée en rouge, notée au journal. */
+    private val _liveSaveError = MutableStateFlow<String?>(null)
+    val liveSaveError: StateFlow<String?> = _liveSaveError.asStateFlow()
+
+    /** Finalisation du WAV/.txt en cours (E/S hors thread principal) : empêche un nouveau départ. */
+    private val _isFinalizing = MutableStateFlow(false)
+    val isFinalizing: StateFlow<Boolean> = _isFinalizing.asStateFlow()
+
+    /** Session interrompue détectée au démarrage, proposée à la récupération. */
+    private val _interrupted = MutableStateFlow<InterruptedRecording?>(null)
+    val interrupted: StateFlow<InterruptedRecording?> = _interrupted.asStateFlow()
 
     private val _isTranscribingFile = MutableStateFlow(false)
     val isTranscribingFile: StateFlow<Boolean> = _isTranscribingFile.asStateFlow()
@@ -319,7 +342,7 @@ class StreamViewModel(
         },
         vadFactory = { SileroVad.create(appContext) },
         scope = viewModelScope,
-        onError = { _lastError.value = it },
+        onError = { reportError(it) },
     )
     val liveText: StateFlow<String> = transcriber.liveText
     val transcriptionCount: StateFlow<Int> = transcriber.windowCount
@@ -339,8 +362,27 @@ class StreamViewModel(
     /** Empreinte SHA-256 du flux PCM (valeur probante notée dans le .txt). */
     private var pcmDigest: PcmDigest? = null
     private var activeRecordingFile: File? = null
-    private var activeStartTime: Long = 0L
+    /** Fichier texte de travail de la session (`rec_<horodatage>.txt`), écrit en continu. */
+    private var liveTxtFile: File? = null
+    /** Base de la session (`rec_<horodatage>`) : nom de travail du WAV et du .txt. */
+    private var sessionBase: String? = null
+    /** Instant de début de la session (nom par défaut, en-tête du .txt). */
+    private var sessionStartedAt: Long = 0L
     private var chronoJob: Job? = null
+
+    /**
+     * Sauvegarde incrémentale : coroutine d'E/S dédiée (jamais le thread audio ni le
+     * thread principal) et canal coalescé (un marqueur déclenche un instantané
+     * immédiat, deux marqueurs rapprochés n'écrivent qu'une fois).
+     */
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val liveSaveSignal = Channel<Unit>(Channel.CONFLATED)
+    private var liveSaveJob: Job? = null
+    private var liveSavedText: String? = null
+    private var finalizeJob: Job? = null
+    /** Dernière note de journal (message + instant) : évite de noyer le journal à chaque fenêtre. */
+    private var lastErrorNote: String? = null
+    private var lastErrorNoteAt = 0L
 
     /** Modèles Whisper (chargement, catalogue, téléchargements) — flux relayés ci-dessous. */
     private val models = ModelManager(
@@ -377,6 +419,60 @@ class StreamViewModel(
         models.refreshDownloaded()
         models.resumePendingDownload()
         refreshBackupReminder()
+        detectInterrupted()
+    }
+
+    /**
+     * Cherche une session laissée « en cours » par une mort du process et la propose
+     * à la récupération (E/S hors thread principal, fichiers `rec_*` uniquement).
+     */
+    private fun detectInterrupted() {
+        ioScope.launch {
+            val session = try {
+                val current = sessionBase
+                repo.interruptedSessions().firstOrNull { s ->
+                    // Ne jamais proposer la session qui vient de démarrer dans ce process
+                    val base = s.textFile?.let { RecordingNames.baseName(it.name) }
+                        ?: s.audioFile?.let { RecordingNames.baseName(it.name) }
+                    !_isStreaming.value && base != current
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "detectInterrupted: ${e.message}")
+                null
+            }
+            _interrupted.value = session
+        }
+    }
+
+    /** Récupère la session interrompue : header WAV réparé, texte finalisé, nom daté. */
+    fun recoverInterrupted() {
+        val session = _interrupted.value ?: return
+        _interrupted.value = null
+        if (_isStreaming.value) return // une session est en cours : ne pas toucher aux fichiers
+        ioScope.launch {
+            try {
+                val file = repo.finalizeInterrupted(session)
+                if (file != null) {
+                    _lastRecording.value = file
+                    if (session.text.isNotBlank()) _fileTranscript.value = session.text
+                    _uiMessage.value = appContext.getString(
+                        R.string.m_session_recuperee,
+                        RecordingNames.baseName(file.name),
+                    )
+                } else {
+                    _uiMessage.value = appContext.getString(R.string.m_recuperation_impossible, "session introuvable")
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "recoverInterrupted: ${e.message}", e)
+                _uiMessage.value = appContext.getString(R.string.m_recuperation_impossible, e.message ?: "erreur")
+            }
+            refreshRecordings()
+        }
+    }
+
+    /** « Plus tard » : la session reste sur disque et sera reproposée au prochain démarrage. */
+    fun dismissInterrupted() {
+        _interrupted.value = null
     }
 
     // ---- Rappel de sauvegarde (aucune tâche planifiée : évalué à l'ouverture et après chaque liste) ----
@@ -784,6 +880,63 @@ class StreamViewModel(
 
     // ================= STREAMING =================
 
+    /** Erreur visible dans l'interface + notée au journal (écriture disque hors du thread appelant). */
+    private fun reportError(message: String, t: Throwable? = null) {
+        _lastError.value = message
+        val now = System.currentTimeMillis()
+        // Une même erreur répétée à chaque fenêtre noierait le journal : une note par minute
+        if (message == lastErrorNote && now - lastErrorNoteAt < 60_000L) return
+        lastErrorNote = message
+        lastErrorNoteAt = now
+        ioScope.launch { CrashLog.note(appContext, TAG, message, t) }
+    }
+
+    /**
+     * Démarre la conservation incrémentale : une coroutine d'E/S dédiée écrit le texte
+     * accumulé toutes les 5-10 s et à chaque signal (marqueur, pause). Le thread audio
+     * et le thread principal ne font qu'un `trySend` non bloquant.
+     */
+    private fun startLiveSaving(target: File) {
+        liveSavedText = null
+        _liveSavedAt.value = null
+        _liveSaveError.value = null
+        liveSaveJob?.cancel()
+        liveSaveJob = ioScope.launch {
+            while (isActive) {
+                val wait = if (liveSavedText == null) LiveTranscript.FIRST_SAVE_MS else LiveTranscript.SAVE_INTERVAL_MS
+                withTimeoutOrNull(wait) { liveSaveSignal.receive() }
+                if (!isActive) break
+                saveLiveSnapshot(target)
+            }
+        }
+    }
+
+    /** Instantané courant, seulement si le texte a changé (pas de relecture du fichier). */
+    private suspend fun saveLiveSnapshot(target: File) {
+        val text = transcriber.liveText.value
+        if (!LiveTranscript.shouldSave(liveSavedText, text)) return
+        val ok = try {
+            repo.writeLiveTranscript(target, text, sessionStartedAt, _elapsedSec.value * 1000)
+        } catch (e: Exception) {
+            Log.e(TAG, "saveLiveSnapshot: ${e.message}", e)
+            false
+        }
+        if (ok) {
+            liveSavedText = text
+            _liveSavedAt.value = System.currentTimeMillis()
+            _liveSaveError.value = null
+        } else {
+            val message = appContext.getString(R.string.m_conservation_impossible)
+            _liveSaveError.value = message
+            reportError(message)
+        }
+    }
+
+    /** Demande un instantané immédiat (marqueur ⚑, mise en pause) — coalescé par le canal. */
+    private fun requestLiveSave() {
+        if (liveSaveJob != null) liveSaveSignal.trySend(Unit)
+    }
+
     fun toggleStreaming() {
         if (_isStreaming.value) stopStreaming() else startStreaming()
     }
@@ -801,6 +954,8 @@ class StreamViewModel(
     fun addMarker() {
         if (!_isStreaming.value) return
         transcriber.addMarker(_elapsedSec.value)
+        // Un marqueur doit être sur disque tout de suite (exigence : conservation à chaque ⚑)
+        requestLiveSave()
     }
 
     fun togglePause() {
@@ -818,6 +973,8 @@ class StreamViewModel(
             RecordingState.isPaused = true
             googleEngine?.pause()
             transcriber.pause()
+            // Mise en pause = moment où l'on quitte l'app : on conserve l'état courant
+            requestLiveSave()
         }
     }
 
@@ -838,6 +995,10 @@ class StreamViewModel(
 
     fun startStreaming() {
         if (_isStreaming.value) return
+        if (_isFinalizing.value) {
+            _lastError.value = appContext.getString(R.string.m_finalisation_en_cours_attends)
+            return
+        }
         if (_isImporting.value) {
             _lastError.value = appContext.getString(R.string.m_import_audio_en_cours_reessaie_dans_un)
             return
@@ -852,10 +1013,17 @@ class StreamViewModel(
         transcriber.reset()
         _fileTranscript.value = ""
         _lastError.value = null
+        _liveSavedAt.value = null
+        _liveSaveError.value = null
+        liveSavedText = null
         _isPaused.value = false
         RecordingState.isActive = true
         RecordingState.isPaused = false
-        activeStartTime = System.currentTimeMillis()
+        sessionStartedAt = System.currentTimeMillis()
+        // Nom de travail commun au WAV et au .txt : « rec_20260914_143210 »
+        val base = LiveTranscript.WORKING_PREFIX + REC_DATE_FORMAT.format(Date(sessionStartedAt))
+        sessionBase = base
+        liveTxtFile = File(repo.dir, "$base.txt")
         startChrono()
         RecordingService.start(appContext)
 
@@ -879,13 +1047,17 @@ class StreamViewModel(
         if (_selectedEngine.value == "google") {
             if (!startGoogleStreaming()) {
                 stopStreaming()
-            } else if (settings.muteWhileListening) {
-                // Le SpeechRecognizer système émet des bips à chaque cycle d'écoute :
-                // on coupe les flux sonores concernés le temps de la session.
-                focus.muteSystemSounds()
+            } else {
+                liveTxtFile?.let { startLiveSaving(it) }
+                if (settings.muteWhileListening) {
+                    // Le SpeechRecognizer système émet des bips à chaque cycle d'écoute :
+                    // on coupe les flux sonores concernés le temps de la session.
+                    focus.muteSystemSounds()
+                }
             }
         } else {
             startWhisperStreaming()
+            liveTxtFile?.let { startLiveSaving(it) }
         }
     }
 
@@ -917,8 +1089,6 @@ class StreamViewModel(
 
     /** Crée le fichier WAV + le recorder (commun aux deux moteurs). */
     private fun startAudioCapture(): Boolean {
-        activeStartTime = System.currentTimeMillis()
-
         val recDir = repo.dir
         // Contrôle d'espace : mieux vaut refuser avant la réunion qu'échouer en silence pendant
         val usableMb = recDir.usableSpace / (1024L * 1024L)
@@ -929,10 +1099,15 @@ class StreamViewModel(
         if (usableMb in 10 until 200) {
             _lastError.value = appContext.getString(R.string.m_stockage_presque_plein_usablemb_mo, usableMb)
         }
-        val recFile = File(recDir, "rec_${REC_DATE_FORMAT.format(Date())}.wav")
+        // Même base que le .txt de travail (rec_<horodatage>) : les deux fichiers
+        // restent associés même si le process meurt avant le renommage final.
+        val base = sessionBase
+            ?: (LiveTranscript.WORKING_PREFIX + REC_DATE_FORMAT.format(Date()))
+        val recFile = File(recDir, "$base.wav")
         val writer = try {
             WavFileWriter(recFile)
         } catch (e: Exception) {
+            recFile.delete() // pas de WAV de travail orphelin proposé à la récupération
             _lastError.value = appContext.getString(R.string.m_impossible_de_creer_le_fichier_audio_e, e.message)
             return false
         }
@@ -975,6 +1150,7 @@ class StreamViewModel(
         if (!rec.start()) {
             _lastError.value = appContext.getString(R.string.m_impossible_de_demarrer_l_enregistrement)
             try { writer.close() } catch (_: Exception) {}
+            recFile.delete()
             wavWriter = null
             activeRecordingFile = null
             _lastRecording.value = null
@@ -989,12 +1165,24 @@ class StreamViewModel(
             appContext,
             onPartial = { partial -> transcriber.showPartial(partial) },
             onFinal = { final -> transcriber.commitFinal(final) },
-            onError = { msg -> _lastError.value = msg },
+            onError = { msg ->
+                reportError(msg)
+                // Le moteur a abandonné (réseau, permission, erreurs répétées) : la
+                // session ne capte plus rien — on l'arrête pour conserver le texte.
+                // On sort du callback du SpeechRecognizer avant de le détruire.
+                viewModelScope.launch { if (_isStreaming.value) stopStreaming() }
+            },
             language = settings.language,
             hints = settings.vocabularyList,
         )
-        if (!g.start()) return false
+        // Référencé avant start() : si le démarrage échoue, onError peut déjà
+        // demander l'arrêt et doit pouvoir arrêter/détruire ce moteur.
         googleEngine = g
+        if (!g.start()) {
+            googleEngine = null
+            g.stop()
+            return false
+        }
         return true
     }
 
@@ -1002,7 +1190,13 @@ class StreamViewModel(
         transcriber.start(settings.vocabularyList.joinToString(", "))
     }
 
+    /**
+     * Arrêt : capture et interface s'arrêtent tout de suite ; WAV, `.txt` final et
+     * chiffrement sont écrits sur la coroutine d'E/S (le thread principal ne gèle plus
+     * plusieurs secondes sur un long enregistrement).
+     */
     fun stopStreaming() {
+        if (!_isStreaming.value) return
         _isStreaming.value = false
         _isPaused.value = false
         RecordingState.isActive = false
@@ -1013,72 +1207,121 @@ class StreamViewModel(
         RecordingService.stop(appContext)
         chronoJob?.cancel()
         chronoJob = null
-        googleEngine?.stop()
+        // Mode Google : stopListening() (pause) laisse le recognizer livrer un dernier
+        // résultat ; il est détruit à la fin de la finalisation, sur le thread principal.
+        val google = googleEngine
+        google?.pause()
         googleEngine = null
         recorder?.stop()
         recorder = null
-        transcriber.stop()
         try {
             wavWriter?.close()
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
         wavWriter = null
 
         val raw = activeRecordingFile
         activeRecordingFile = null
-        _lastRecording.value = raw
+        val txt = liveTxtFile
+        val startedAt = sessionStartedAt
+        val elapsedSec = _elapsedSec.value
 
-        if (raw != null && raw.exists()) {
-            // Enregistrements quasi vides (< 1 s) : on ne garde pas un WAV de 44 octets
-            if (raw.length() < 1000L) {
-                raw.delete()
-                _lastRecording.value = null
+        // La boucle périodique n'écrit plus : la finalisation produit l'instantané complet.
+        liveSaveJob?.cancel()
+        liveSaveJob = null
+
+        _isFinalizing.value = true
+        finalizeJob = ioScope.launch {
+            try {
+                finalizeRecording(raw, txt, startedAt, elapsedSec, google)
+            } catch (t: Throwable) {
+                Log.e(TAG, "finalizeRecording", t)
+                // Le fichier de travail garde le texte et son marqueur : il sera
+                // proposé à la récupération au prochain démarrage.
+                reportError(appContext.getString(R.string.m_finalisation_impossible, t.message ?: "erreur"), t)
+            } finally {
+                _isFinalizing.value = false
                 refreshRecordings()
-                return
-            }
-            // Nom par défaut : date + heure de début - heure de fin (ex: 20260809_1435-1530)
-            val defaultName = buildDefaultName(raw)
-            val renamed = File(raw.parentFile, "$defaultName.wav")
-            if (!renamed.exists() && raw.renameTo(renamed)) {
-                _lastRecording.value = renamed
-            }
-            val finalFile = _lastRecording.value ?: raw
-
-            // Empreinte SHA-256 du flux PCM, finalisée à l'arrêt (recorder déjà stoppé/join)
-            val pcmHash = pcmDigest?.hex()
-            pcmDigest = null
-            // .txt auto à côté du WAV — rien ne se perd, même sans transcription différée
-            if (liveText.value.isNotBlank() || pcmHash != null) {
-                writeTranscript(finalFile, liveText.value, _elapsedSec.value * 1000, pcmHash)
-            }
-            // L'encart transcription doit refléter CE fichier : consulter le détail d'un
-            // autre enregistrement pendant la captation laissait ici son texte —
-            // « Corriger » aurait alors écrasé le .txt tout juste écrit avec ce texte-là.
-            _fileTranscript.value = liveText.value
-            // Chiffrement optionnel du WAV
-            _lastRecording.value = maybeEncrypt(finalFile)
-            // Proposer de donner un nom (le défaut date-début-fin est déjà appliqué)
-            _pendingName.value = _lastRecording.value
-            _pendingNameDefault.value = defaultName
-        } else if (_selectedEngine.value == "google" && liveText.value.isNotBlank()) {
-            // Mode Google : pas de WAV (conflit micro), mais la transcription ne se perd
-            // plus — sauvegardée en entrée « texte seul », visible dans la liste.
-            var name = buildDefaultName(null)
-            var txtFile = File(repo.dir, "$name.txt")
-            var suffix = 2
-            while (txtFile.exists()) { // deux enregistrements dans la même minute
-                name = "${buildDefaultName(null)} ($suffix)"
-                txtFile = File(repo.dir, "$name.txt")
-                suffix++
-            }
-            writeTranscript(txtFile, liveText.value, _elapsedSec.value * 1000)
-            if (txtFile.exists()) {
-                _lastRecording.value = txtFile
-                _fileTranscript.value = liveText.value
-                _pendingName.value = txtFile
-                _pendingNameDefault.value = name
             }
         }
-        refreshRecordings()
+    }
+
+    /**
+     * Finalise la session sur le thread d'E/S : attend la dernière fenêtre transcrite,
+     * écrit le `.txt` définitif (le marqueur « en cours » disparaît), renomme WAV et
+     * `.txt` avec la date début-fin, puis chiffre le WAV si le réglage est actif.
+     */
+    private suspend fun finalizeRecording(
+        raw: File?,
+        txt: File?,
+        startedAt: Long,
+        elapsedSec: Long,
+        google: GoogleSpeechEngine?,
+    ) {
+        // Laisse la fenêtre en cours se terminer : sans cela, les dernières secondes
+        // transcrites étaient perdues à chaque arrêt.
+        transcriber.stopGracefully()
+        // Laisse au SpeechRecognizer (mode Google) le temps de livrer un dernier
+        // résultat final, callback sur le thread principal, avant de figer le texte.
+        delay(300)
+        val text = transcriber.liveText.value
+        // Le recognizer n'est détruit qu'ici : stopListening() a été demandé à l'arrêt
+        // et son éventuel dernier résultat est déjà dans liveText.
+        if (google != null) withContext(Dispatchers.Main) { google.stop() }
+        val durationMs = elapsedSec * 1000
+        val pcmHash = pcmDigest?.hex()
+        pcmDigest = null
+        val defaultBase = LiveTranscript.defaultBase(startedAt, System.currentTimeMillis())
+
+        if (raw != null && raw.exists()) {
+            // Enregistrement quasi vide (< 1 s) : on ne garde pas un WAV de 44 octets
+            if (raw.length() < 1000L) {
+                raw.delete()
+                txt?.delete()
+                _lastRecording.value = null
+                return
+            }
+            // 1. .txt définitif au nom de travail : si le renommage échoue, le fichier
+            //    reste lisible (plus de marqueur « en cours »).
+            if (text.isNotBlank() || pcmHash != null) {
+                writeTranscript(raw, text, durationMs, pcmHash)
+            }
+            // 2. Renommer WAV et .txt ensemble (le frère .txt suit dans repo.rename)
+            val base = repo.uniqueBase(defaultBase)
+            var finalFile = raw
+            when (val r = repo.rename(raw, base)) {
+                is RenameResult.Renamed -> finalFile = r.dest
+                else -> {} // collision/échec : on garde rec_*, le texte est déjà écrit
+            }
+            _fileTranscript.value = text
+            // 3. Chiffrement éventuel du WAV (coûteux : on est sur IO, pas sur le main)
+            val encrypted = maybeEncrypt(finalFile)
+            if (encrypted != finalFile) {
+                // En-tête « Chiffré : oui » du .txt qui suit le nouveau nom
+                writeTranscript(encrypted, text, durationMs, pcmHash)
+                finalFile = encrypted
+            }
+            _lastRecording.value = finalFile
+            _pendingName.value = finalFile
+            _pendingNameDefault.value = base
+        } else if (txt != null && text.isNotBlank()) {
+            // Mode Google : pas de WAV (conflit micro), la transcription est conservée
+            // en entrée « texte seul » — le fichier de travail devient l'enregistrement.
+            writeTranscript(txt, text, durationMs)
+            val base = repo.uniqueBase(defaultBase)
+            val finalFile = when (val r = repo.rename(txt, base)) {
+                is RenameResult.Renamed -> r.dest
+                else -> txt
+            }
+            _lastRecording.value = finalFile
+            _fileTranscript.value = text
+            _pendingName.value = finalFile
+            _pendingNameDefault.value = base
+        } else {
+            // Rien à conserver (session vide ou arrêt avant toute parole)
+            txt?.delete()
+            _lastRecording.value = null
+        }
     }
 
     /** Chiffre un WAV si le réglage est actif ; retourne le fichier final (.wav ou .wav.enc). */
@@ -1092,13 +1335,6 @@ class StreamViewModel(
             _lastError.value = appContext.getString(R.string.m_chiffrement_impossible_wav_conserve_en)
             file
         }
-    }
-
-    /** Nom par défaut : 20260809_1435-1530 (date, heure début, heure fin). */
-    private fun buildDefaultName(file: File?): String {
-        val start = Date(activeStartTime)
-        val end = Date()
-        return "${REC_START_END_FORMAT.format(start)}-${REC_START_END_FORMAT.format(end)}"
     }
 
     fun confirmPendingName(newName: String, dossier: String = "", template: String = "") {
@@ -2053,8 +2289,15 @@ class StreamViewModel(
     }
 
     override fun onCleared() {
+        // stopStreaming() lance la finalisation sur ioScope (indépendant du viewModelScope,
+        // sinon l'écriture du .txt final serait annulée avec le ViewModel).
         stopStreaming()
-        transcriber.close()
+        val pending = finalizeJob
+        ioScope.launch {
+            // Laisse la fenêtre en cours se terminer avant de libérer la VAD/le contexte
+            pending?.join()
+            transcriber.close()
+        }
         playback.stop()
         models.release()
         claude.close()

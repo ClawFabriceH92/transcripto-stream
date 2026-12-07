@@ -86,6 +86,9 @@ import java.util.Locale
  * ouverture de la fiche, menu par élément (partager, exporter, renommer, supprimer).
  * L'import d'audio externe passe par le bouton « Importer » (FAB du Scaffold).
  */
+private fun formatSaveTime(ms: Long): String =
+    SimpleDateFormat("HH:mm:ss", Locale.FRANCE).format(Date(ms))
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RecordingListScreen(
@@ -103,6 +106,9 @@ fun RecordingListScreen(
     val hitFiles by vm.searchFiles.collectAsStateWithLifecycle()
     val backupReminder by vm.backupReminder.collectAsStateWithLifecycle()
     val batch by vm.batch.collectAsStateWithLifecycle()
+    val isStreaming by vm.isStreaming.collectAsStateWithLifecycle()
+    val liveSavedAt by vm.liveSavedAt.collectAsStateWithLifecycle()
+    val liveSaveError by vm.liveSaveError.collectAsStateWithLifecycle()
     var renameTarget by remember { mutableStateOf<RecordingItem?>(null) }
     var deleteTarget by remember { mutableStateOf<RecordingItem?>(null) }
     // rememberSaveable : le picker SAF peut tuer le process ; au retour, le callback
@@ -156,6 +162,34 @@ fun RecordingListScreen(
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(6.dp))
+        if (isStreaming) {
+            // La session en cours n'est pas encore un enregistrement (fichier de travail
+            // « rec_… ») : ce bandeau montre que le texte est déjà conservé sur disque.
+            val saveError = liveSaveError
+            val savedAt = liveSavedAt
+            InlineBanner(
+                text = when {
+                    saveError != null -> saveError
+                    savedAt != null -> stringResource(
+                        R.string.s_transcription_conservee_liste,
+                        formatSaveTime(savedAt),
+                    )
+                    else -> stringResource(R.string.s_conservation_en_attente)
+                },
+                icon = AppIcons.Shield,
+                container = if (saveError == null) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.errorContainer
+                },
+                contentColor = if (saveError == null) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onErrorContainer
+                },
+            )
+            Spacer(Modifier.height(8.dp))
+        }
         batch?.let { b ->
             InlineBanner(
                 text = if (b.cancelling) "Import : arrêt après le fichier en cours…" else "Import ${minOf(b.done + 1, b.total)} sur ${b.total} — ${b.label}",

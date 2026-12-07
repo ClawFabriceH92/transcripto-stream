@@ -37,22 +37,55 @@ object CrashLog {
 
     @Synchronized
     private fun append(context: Context, thread: Thread, t: Throwable) {
-        val version = try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?"
-        } catch (e: Exception) {
-            "?"
-        }
-        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.FRANCE).format(Date())
-        val lines = StringWriter().also { t.printStackTrace(PrintWriter(it)) }.toString().lines()
-        val trace = (lines.take(HEAD_LINES) + lines.drop(HEAD_LINES).filter { it.startsWith("Caused by") })
-            .joinToString("\n")
+        val trace = traceOf(t)
         val entry = buildString {
-            append(SEPARATOR).append(stamp).append(" · v").append(version)
+            append(SEPARATOR).append(stamp()).append(" · v").append(version(context))
                 .append(" · Android ").append(android.os.Build.VERSION.RELEASE)
                 .append(" · ").append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL)
                 .append(" · thread ").append(thread.name).append('\n')
             append(trace).append("\n\n")
         }
+        writeEntry(context, entry)
+    }
+
+    /**
+     * Note un incident **non fatal** (erreur de transcription, d'écriture, moteur
+     * arrêté…) dans le même journal : c'est le seul moyen de diagnostiquer après
+     * coup un flux qui s'est tu sans planter l'application.
+     */
+    @Synchronized
+    fun note(context: Context, tag: String, message: String, throwable: Throwable? = null) {
+        try {
+            val entry = buildString {
+                append(SEPARATOR).append(stamp()).append(" · v").append(version(context))
+                    .append(" · Android ").append(android.os.Build.VERSION.RELEASE)
+                    .append(" · ").append(tag).append('\n')
+                append(message).append('\n')
+                if (throwable != null) append(traceOf(throwable)).append('\n')
+                append('\n')
+            }
+            writeEntry(context, entry)
+        } catch (_: Throwable) {
+            // Le journal ne doit jamais faire échouer l'appelant
+        }
+    }
+
+    private fun stamp(): String = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.FRANCE).format(Date())
+
+    private fun version(context: Context): String = try {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?"
+    } catch (e: Exception) {
+        "?"
+    }
+
+    /** Tête de trace + causes racines : les lignes intermédiaires sont sans valeur ici. */
+    private fun traceOf(t: Throwable): String {
+        val lines = StringWriter().also { t.printStackTrace(PrintWriter(it)) }.toString().lines()
+        return (lines.take(HEAD_LINES) + lines.drop(HEAD_LINES).filter { it.startsWith("Caused by") })
+            .joinToString("\n")
+    }
+
+    private fun writeEntry(context: Context, entry: String) {
         val f = File(context.filesDir, FILE)
         val existing = if (f.exists()) f.readText() else ""
         f.writeText((entry + existing).take(MAX_CHARS))

@@ -12,6 +12,50 @@ import java.io.RandomAccessFile
  */
 class WavFileWriter(file: File) {
 
+    companion object {
+        private const val HEADER_BYTES = 44L
+
+        /**
+         * Répare le header d'un WAV laissé ouvert par une mort du process : les champs
+         * de taille valent 0 tant que [close] n'a pas été appelé, si bien que le fichier
+         * est illisible (durée nulle, lecture impossible, transcription différée en échec).
+         * La taille des données est déduite de la longueur du fichier.
+         * Retourne false si le fichier n'est pas un WAV PCM exploitable.
+         */
+        fun repair(file: File): Boolean {
+            if (!file.isFile || file.length() <= HEADER_BYTES) return false
+            return try {
+                RandomAccessFile(file, "rw").use { raf ->
+                    val head = ByteArray(4)
+                    raf.seek(0)
+                    raf.readFully(head)
+                    if (String(head, Charsets.US_ASCII) != "RIFF") return false
+                    raf.seek(8)
+                    raf.readFully(head)
+                    if (String(head, Charsets.US_ASCII) != "WAVE") return false
+                    raf.seek(36)
+                    raf.readFully(head)
+                    if (String(head, Charsets.US_ASCII) != "data") return false
+                    val dataSize = (file.length() - HEADER_BYTES).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    raf.seek(4)
+                    writeIntLe(raf, 36 + dataSize)
+                    raf.seek(40)
+                    writeIntLe(raf, dataSize)
+                    true
+                }
+            } catch (e: Exception) {
+                false
+            }
+        }
+
+        private fun writeIntLe(raf: RandomAccessFile, v: Int) {
+            raf.write(v and 0xFF)
+            raf.write((v shr 8) and 0xFF)
+            raf.write((v shr 16) and 0xFF)
+            raf.write((v shr 24) and 0xFF)
+        }
+    }
+
     private val raf = RandomAccessFile(file, "rw")
     private var dataSize = 0L
     private val byteBuf = ByteArray(8192)

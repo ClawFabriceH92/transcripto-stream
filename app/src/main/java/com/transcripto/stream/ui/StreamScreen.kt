@@ -106,6 +106,7 @@ import com.transcripto.stream.R
 import com.transcripto.stream.export.TranscriptExporter
 import com.transcripto.stream.stt.ModelState
 import com.transcripto.stream.data.RecordingItem
+import com.transcripto.stream.data.LiveTranscript
 import com.transcripto.stream.MainActivity
 import com.transcripto.stream.data.RecordingNames
 import com.transcripto.stream.summary.SummaryTemplates
@@ -113,9 +114,20 @@ import com.transcripto.stream.ui.theme.AppIcons
 import com.transcripto.stream.ui.theme.AppTextStyles
 import com.transcripto.stream.ui.theme.AppTheme
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** « mm:ss », ou « hh:mm:ss » au-delà d'une heure — le même format que les fichiers et les exports. */
 private fun formatTime(sec: Long): String = TranscriptExporter.formatHms(sec * 1000)
+
+/** « 14:32:05 » — heure de la dernière sauvegarde de la transcription. */
+private fun formatSavedAt(ms: Long): String =
+    SimpleDateFormat("HH:mm:ss", Locale.FRANCE).format(Date(ms))
+
+/** « 14/09/2026 à 14:32 » — date d'une session interrompue. */
+private fun formatSessionDate(ms: Long): String =
+    SimpleDateFormat("dd/MM/yyyy 'à' HH:mm", Locale.FRANCE).format(Date(ms))
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -180,6 +192,44 @@ fun StreamScreen() {
                 }
 
                 val snackbarHostState = remember { SnackbarHostState() }
+
+                // Session laissée « en cours » par une mort du process : proposer la récupération
+                val interrupted by vm.interrupted.collectAsStateWithLifecycle()
+                interrupted?.let { session ->
+                    AlertDialog(
+                        onDismissRequest = { vm.dismissInterrupted() },
+                        title = { Text(stringResource(R.string.s_session_interrompue)) },
+                        text = {
+                            Column {
+                                Text(
+                                    stringResource(
+                                        R.string.s_session_interrompue_message,
+                                        formatSessionDate(session.startedAtMs),
+                                        session.chars,
+                                    )
+                                )
+                                if (session.text.isNotBlank()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        LiveTranscript.preview(session.text),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { vm.recoverInterrupted() }) {
+                                Text(stringResource(R.string.s_recuperer_la_session))
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { vm.dismissInterrupted() }) {
+                                Text(stringResource(R.string.s_plus_tard))
+                            }
+                        },
+                    )
+                }
 
                 // Sélecteur de fichiers pour l'import d'audio externe (FAB de la liste) : un ou plusieurs
                 val importLauncher = rememberLauncherForActivityResult(
@@ -525,6 +575,9 @@ private fun MainScreen(vm: StreamViewModel, snackbarHostState: SnackbarHostState
     val elapsedSec by vm.elapsedSec.collectAsStateWithLifecycle()
     val selectedEngine by vm.selectedEngine.collectAsStateWithLifecycle()
     val liveText by vm.liveText.collectAsStateWithLifecycle()
+    val liveSavedAt by vm.liveSavedAt.collectAsStateWithLifecycle()
+    val liveSaveError by vm.liveSaveError.collectAsStateWithLifecycle()
+    val isFinalizing by vm.isFinalizing.collectAsStateWithLifecycle()
     val lastError by vm.lastError.collectAsStateWithLifecycle()
     val loadMessage by vm.loadMessage.collectAsStateWithLifecycle()
     val extractionProgress by vm.extractionProgress.collectAsStateWithLifecycle()
@@ -809,6 +862,46 @@ private fun MainScreen(vm: StreamViewModel, snackbarHostState: SnackbarHostState
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (isStreaming) {
+                // Répond à « la conservation instantanée n'apparaît pas » : on montre
+                // que le texte est déjà sur disque, avec l'heure du dernier instantané.
+                Spacer(Modifier.height(8.dp))
+                val saveError = liveSaveError
+                val savedAt = liveSavedAt
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        AppIcons.Shield,
+                        contentDescription = null,
+                        tint = if (saveError == null) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            saveError != null -> saveError
+                            savedAt != null -> stringResource(
+                                R.string.s_transcription_conservee_a,
+                                formatSavedAt(savedAt),
+                            )
+                            else -> stringResource(R.string.s_conservation_en_attente)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (saveError == null) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                    )
+                }
+            }
             if (lastError != null) {
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -994,8 +1087,9 @@ private fun MainScreen(vm: StreamViewModel, snackbarHostState: SnackbarHostState
             } else {
                 RecordButton(
                     onClick = { ensurePermissionsAndStart() },
-                    enabled = canStart,
+                    enabled = canStart && !isFinalizing,
                     label = when {
+                        isFinalizing -> stringResource(R.string.s_finalisation)
                         canStart -> "Appuyer pour transcrire"
                         state is ModelState.Error -> "Modèle indisponible — choisis Google"
                         else -> "Chargement du modèle…"
