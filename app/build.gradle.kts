@@ -16,8 +16,8 @@ android {
         applicationId = "com.transcripto.stream"
         minSdk = 29
         targetSdk = 35
-        versionCode = 32
-        versionName = "0.15.3"
+        versionCode = 33
+        versionName = "0.15.4"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

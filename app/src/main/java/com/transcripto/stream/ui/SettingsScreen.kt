@@ -6,8 +6,11 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -61,7 +64,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.transcripto.stream.R
@@ -82,6 +84,7 @@ import java.util.Locale
  * Réglages, en sections : transcription locale, reconnaissance, comportement,
  * stockage & confidentialité, sauvegarde, sécurité, mises à jour, apparence, à propos.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(vm: StreamViewModel) {
     val scrollState = rememberScrollState()
@@ -389,11 +392,14 @@ fun SettingsScreen(vm: StreamViewModel) {
             val etatOllama by vm.etatOllama.collectAsStateWithLifecycle()
             Text(
                 "Synthèse rédigée par",
-                fontWeight = FontWeight.Medium,
-                fontSize = 13.sp,
+                style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier.padding(top = 8.dp),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // FlowRow : trois puces de fournisseur ne tiennent pas sur une ligne étroite
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 listOf(
                     "local" to "Extraction locale",
                     "ollama" to "Modèle du réseau",
@@ -405,7 +411,7 @@ fun SettingsScreen(vm: StreamViewModel) {
                             provider = code
                             vm.setAiProvider(code)
                         },
-                        label = { Text(libelle, fontSize = 12.sp) },
+                        label = { Text(libelle) },
                     )
                 }
             }
@@ -414,20 +420,20 @@ fun SettingsScreen(vm: StreamViewModel) {
                     Text(
                         "Le verbatim part sur le serveur Ollama du réseau domestique : " +
                             "aucun texte n'est envoyé à un service extérieur.",
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     OutlinedTextField(
                         value = ollamaUrl,
                         onValueChange = { ollamaUrl = it },
-                        label = { Text("Adresse du serveur", fontSize = 11.sp) },
+                        label = { Text("Adresse du serveur") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = ollamaModel,
                         onValueChange = { ollamaModel = it },
-                        label = { Text("Modèle", fontSize = 11.sp) },
+                        label = { Text("Modèle") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -436,12 +442,12 @@ fun SettingsScreen(vm: StreamViewModel) {
                             vm.setOllamaUrl(ollamaUrl)
                             vm.setOllamaModel(ollamaModel)
                             vm.testerOllama()
-                        }) { Text("Enregistrer et tester", fontSize = 12.sp) }
+                        }) { Text("Enregistrer et tester") }
                     }
                     etatOllama?.let { etat ->
                         Text(
                             etat,
-                            fontSize = 11.sp,
+                            style = MaterialTheme.typography.bodySmall,
                             color = if (etat.startsWith("Injoignable")) {
                                 MaterialTheme.colorScheme.error
                             } else {
@@ -544,7 +550,11 @@ fun SettingsScreen(vm: StreamViewModel) {
 
         // ================= STOCKAGE & CONFIDENTIALITÉ =================
         SectionCard(title = "Stockage et confidentialité", icon = AppIcons.Storage) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Deux puces longues (« x Mo d'enregistrements ») peuvent dépasser : elles défilent
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 MetaChip(
                     text = "${"%.1f".format(Locale.FRANCE, storageBytes / (1024f * 1024f))} Mo d'enregistrements",
                     icon = AppIcons.Waveform,
@@ -739,7 +749,10 @@ fun SettingsScreen(vm: StreamViewModel) {
             }
             if (pinActive) {
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     OutlinedButton(onClick = { vm.lockNow() }) { Text(stringResource(R.string.s_verrouiller_maintenant)) }
                     TextButton(onClick = { vm.disablePin() }) {
                         Text(stringResource(R.string.s_desactiver), color = MaterialTheme.colorScheme.error)
@@ -821,7 +834,7 @@ fun SettingsScreen(vm: StreamViewModel) {
                         Text(
                             "Téléchargement de la v${etat.version} : " +
                                 "${(etat.progress * 100).toInt()} %",
-                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         LinearProgressIndicator(
@@ -868,7 +881,7 @@ fun SettingsScreen(vm: StreamViewModel) {
                         Spacer(Modifier.height(4.dp))
                         Text(
                             "Mise à jour impossible : ${etat.detail ?: "erreur inconnue"}",
-                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
                     }

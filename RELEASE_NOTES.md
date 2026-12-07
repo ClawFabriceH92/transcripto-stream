@@ -1,3 +1,16 @@
+# Transcripto Stream v0.15.4
+
+APK **complet et signé** (binaires whisper.cpp + modèle Base embarqués).
+
+## Correctif v0.15.4 — lisibilité des écrans
+
+- **Contraste corrigé** : la puce « Whisper · local » passait sous le seuil de lisibilité en thème clair (4,44:1). Elle utilise désormais la couleur prévue pour son fond, 13,27:1 en clair et 7,20:1 en sombre. Tous les autres couples texte sur fond ont été mesurés et passent.
+- **Textes trop petits** : les métadonnées utiles (durée, date, dossier, chiffré, état de conservation) passent de 11 à 12 sp, et les six tailles codées en dur sous 12 sp dans les Réglages sont remplacées par les styles du thème.
+- **Plus de texte qui déborde** : les puces de statut sont limitées à une ligne avec ellipse, les lignes de puces défilent horizontalement, et les boutons trop larges pour un écran de 360 dp passent en FlowRow (exports Word/PDF/CSV, fournisseurs de synthèse, verrouillage).
+- **Fiche d'enregistrement** : l'en-tête (lecteur, synthèse, questions, actions, chapitres) est passé dans la même liste défilante que la transcription. Sur téléphone, il occupait toute la hauteur utile et la transcription se réduisait à quelques pixels.
+- **Écran PIN** : respect des zones sûres et défilement, plus de contenu coupé par la barre de navigation.
+- Tests : 181 tests JVM, aucune régression.
+
 # Transcripto Stream v0.15.3
 
 APK **complet et signé** (binaires whisper.cpp + modèle Base embarqués).

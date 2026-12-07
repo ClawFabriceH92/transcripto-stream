@@ -3,8 +3,11 @@ package com.transcripto.stream.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
@@ -57,6 +61,7 @@ import java.util.Locale
  * dernière date), actions ouvertes agrégées, intervenants nommés rencontrés, liste
  * des enregistrements ; renommer, fusionner, exporter le dossier d'un bloc.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DossierScreen(vm: StreamViewModel) {
     val name by vm.openDossier.collectAsStateWithLifecycle()
@@ -122,7 +127,12 @@ fun DossierScreen(vm: StreamViewModel) {
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                // Métadonnées : défilement horizontal plutôt que puces poussées hors carte
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     MetaChip(text = "${items.size} enregistrement${if (items.size > 1) "s" else ""}", icon = AppIcons.Document)
                     if (totalMs > 0) MetaChip(text = vm.formatHms(totalMs), icon = AppIcons.Clock)
                     items.maxOfOrNull { it.modifiedAt }?.let { MetaChip(text = "dernier : " + dateFmt.format(Date(it))) }
@@ -133,7 +143,12 @@ fun DossierScreen(vm: StreamViewModel) {
                     Text(speakers.joinToString(", "), style = MaterialTheme.typography.bodyMedium)
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // FlowRow : trois libellés pleine largeur ne tiennent pas sur 360 dp
+                // (et débordent franchement avec une police agrandie).
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     FilledTonalButton(onClick = { docxLauncher.launch("Dossier $current.docx") }, enabled = items.isNotEmpty()) { Text(stringResource(R.string.s_exporter_word)) }
                     FilledTonalButton(onClick = { pdfLauncher.launch("Dossier $current.pdf") }, enabled = items.isNotEmpty()) { Text(stringResource(R.string.s_exporter_pdf)) }
                     FilledTonalButton(
@@ -246,7 +261,11 @@ private fun DossierRecordingRow(rec: RecordingItem, dateFmt: SimpleDateFormat, f
     SectionCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp), modifier = Modifier.clickable(onClick = onOpen)) {
         Text(rec.baseName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             MetaChip(text = dateFmt.format(Date(rec.modifiedAt)))
             if (rec.hasAudio && rec.durationMs > 0) MetaChip(text = formatHms(rec.durationMs), icon = AppIcons.Clock)
             val open = rec.openActionCount

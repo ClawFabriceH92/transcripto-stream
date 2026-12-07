@@ -181,437 +181,464 @@ fun DetailScreen(vm: StreamViewModel) {
     val playingThis = isPlaying && playingFile == current.file
     val currentIndex = if (playingThis) segments.indexOfLast { it.startMs <= positionMs } else -1
     val listState = rememberLazyListState()
+    // Décalage d'index des passages dans la liste unique : 1 en-tête + 1 en-tête de transcription.
+    val segmentOffset = 2
     LaunchedEffect(currentIndex) {
-        if (currentIndex >= 0) listState.animateScrollToItem(currentIndex)
+        if (currentIndex >= 0) listState.animateScrollToItem(currentIndex + segmentOffset)
     }
     val multiSpeaker = segments.distinctBy { it.speaker }.size > 1
     val totalMs = if (playingThis && durationMs > 0) durationMs else current.durationMs
 
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Spacer(Modifier.height(8.dp))
+    // Relecture assistée : passages sous le seuil de confiance teintés, chiffres et dates
+    // soulignés, « Suivant » saute de passage douteux en passage douteux.
+    // Calculés hors de la liste : `remember` n'est pas disponible dans LazyListScope.
+    val doubtful = remember(segments) { segments.indices.filter { ReviewMarks.isDoubtful(segments[it].confidence) } }
+    val hasConfidence = remember(segments) { segments.any { it.confidence >= 0f } }
 
-        // ---- En-tête : avatar, nom, métadonnées ----
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconAvatar(
-                icon = if (current.hasAudio) AppIcons.Waveform else AppIcons.Document,
-                size = 46.dp,
-                iconSize = 24.dp,
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    current.baseName,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    MetaChip(text = vm.formatHms(current.durationMs), icon = AppIcons.Clock)
-                    MetaChip(text = "${current.sizeBytes / 1024} Ko")
-                    if (current.encrypted) {
-                        MetaChip(text = "Chiffré", icon = Icons.Filled.Lock, contentDescription = stringResource(R.string.s_chiffre))
-                    }
-                    if (!current.hasAudio) MetaChip(text = "Texte seul", icon = AppIcons.Document)
-                }
-                Spacer(Modifier.height(6.dp))
-                MetaChip(
-                    text = current.dossier.ifBlank { "Dossier / client…" },
-                    icon = AppIcons.Folder,
-                    tint = if (current.dossier.isBlank()) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.onSecondaryContainer
-                    },
-                    container = if (current.dossier.isBlank()) {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    } else {
-                        MaterialTheme.colorScheme.secondaryContainer
-                    },
-                    modifier = Modifier.clickable { dossierDialog = true },
-                )
-            }
-        }
-        Spacer(Modifier.height(12.dp))
+    // Une seule liste défilante : l'en-tête (fiche, lecteur, synthèse, actions, chapitres)
+    // défile avec les passages. Auparavant il était hors de la zone défilante : sur un
+    // téléphone, en-tête + cartes dépassent la hauteur utile et la transcription
+    // (LazyColumn en weight(1f)) se retrouvait réduite à quelques pixels, voire invisible.
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+    ) {
+        item(key = "header") {
+            Column {
+                Spacer(Modifier.height(8.dp))
 
-        // ---- Lecteur ----
-        if (current.hasAudio) {
-            SectionCard(container = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                // ---- En-tête : avatar, nom, métadonnées ----
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    FilledIconButton(
-                        onClick = { vm.togglePlaybackFor(current.file) },
-                        enabled = !isStreaming,
-                        modifier = Modifier.size(56.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                    ) {
-                        Icon(
-                            if (playingThis) AppIcons.Stop else AppIcons.Play,
-                            contentDescription = if (playingThis) "Arrêter" else "Écouter",
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(14.dp))
+                    IconAvatar(
+                        icon = if (current.hasAudio) AppIcons.Waveform else AppIcons.Document,
+                        size = 46.dp,
+                        iconSize = 24.dp,
+                    )
+                    Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "${clock(if (playingThis) positionMs else 0L)} / ${clock(totalMs)}",
-                            style = AppTextStyles.timecode.copy(fontSize = MaterialTheme.typography.titleMedium.fontSize),
+                            current.baseName,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            when {
-                                playingThis -> "Lecture en cours"
-                                isStreaming -> "Lecture indisponible pendant un enregistrement"
-                                else -> "Prêt à lire"
+                        Spacer(Modifier.height(4.dp))
+                        // Métadonnées : défilement horizontal si les puces dépassent la colonne
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            MetaChip(text = vm.formatHms(current.durationMs), icon = AppIcons.Clock)
+                            MetaChip(text = "${current.sizeBytes / 1024} Ko")
+                            if (current.encrypted) {
+                                MetaChip(text = "Chiffré", icon = Icons.Filled.Lock, contentDescription = stringResource(R.string.s_chiffre))
+                            }
+                            if (!current.hasAudio) MetaChip(text = "Texte seul", icon = AppIcons.Document)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        MetaChip(
+                            text = current.dossier.ifBlank { "Dossier / client…" },
+                            icon = AppIcons.Folder,
+                            tint = if (current.dossier.isBlank()) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
                             },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            container = if (current.dossier.isBlank()) {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            } else {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            },
+                            modifier = Modifier.clickable { dossierDialog = true },
                         )
                     }
-                    var speed by remember { mutableStateOf(vm.settings.playbackSpeed) }
-                    SpeedChip(
-                        speed = speed,
-                        onClick = {
-                            speed = nextSpeed(speed)
-                            vm.setPlaybackSpeed(speed)
-                        },
-                    )
                 }
-                Slider(
-                    value = if (playingThis && durationMs > 0) {
-                        (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    },
-                    onValueChange = { fraction ->
-                        if (playingThis && durationMs > 0) {
-                            vm.seekTo((fraction * durationMs).toLong())
-                        }
-                    },
-                    enabled = playingThis,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-        }
+                Spacer(Modifier.height(12.dp))
 
-        // ---- Actions ----
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            if (current.hasAudio) {
-                FilledTonalButton(
-                    onClick = { vm.transcribeFile(current.file) },
-                    enabled = !isTranscribing && !isStreaming,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(AppIcons.Waveform, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
-                    Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                    Text(
-                        when {
-                            isTranscribing -> "Transcription…"
-                            segments.isEmpty() -> "Transcrire"
-                            else -> "Re-transcrire"
-                        },
-                        maxLines = 1,
-                    )
+                // ---- Lecteur ----
+                if (current.hasAudio) {
+                    SectionCard(container = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FilledIconButton(
+                                onClick = { vm.togglePlaybackFor(current.file) },
+                                enabled = !isStreaming,
+                                modifier = Modifier.size(56.dp),
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                ),
+                            ) {
+                                Icon(
+                                    if (playingThis) AppIcons.Stop else AppIcons.Play,
+                                    contentDescription = if (playingThis) "Arrêter" else "Écouter",
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "${clock(if (playingThis) positionMs else 0L)} / ${clock(totalMs)}",
+                                    style = AppTextStyles.timecode.copy(fontSize = MaterialTheme.typography.titleMedium.fontSize),
+                                )
+                                Text(
+                                    when {
+                                        playingThis -> "Lecture en cours"
+                                        isStreaming -> "Lecture indisponible pendant un enregistrement"
+                                        else -> "Prêt à lire"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            var speed by remember { mutableStateOf(vm.settings.playbackSpeed) }
+                            SpeedChip(
+                                speed = speed,
+                                onClick = {
+                                    speed = nextSpeed(speed)
+                                    vm.setPlaybackSpeed(speed)
+                                },
+                            )
+                        }
+                        Slider(
+                            value = if (playingThis && durationMs > 0) {
+                                (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+                            } else {
+                                0f
+                            },
+                            onValueChange = { fraction ->
+                                if (playingThis && durationMs > 0) {
+                                    vm.seekTo((fraction * durationMs).toLong())
+                                }
+                            },
+                            enabled = playingThis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
                 }
-            }
-            OutlinedButton(
-                onClick = {
-                    scope.launch {
-                        val intent = vm.buildShareIntentFor(current)
-                        if (intent != null) {
-                            context.startActivity(
-                                Intent.createChooser(intent, "Partager la transcription")
+
+                // ---- Actions ----
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (current.hasAudio) {
+                        FilledTonalButton(
+                            onClick = { vm.transcribeFile(current.file) },
+                            enabled = !isTranscribing && !isStreaming,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(AppIcons.Waveform, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                            Text(
+                                when {
+                                    isTranscribing -> "Transcription…"
+                                    segments.isEmpty() -> "Transcrire"
+                                    else -> "Re-transcrire"
+                                },
+                                maxLines = 1,
                             )
                         }
                     }
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
-                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                Text(stringResource(R.string.s_partager), maxLines = 1)
-            }
-            Box {
-                FilledTonalIconButton(
-                    onClick = { exportMenu = true },
-                    enabled = !isTranscribing,
-                ) {
-                    Icon(AppIcons.Download, contentDescription = stringResource(R.string.s_exporter_en_word_ou_pdf))
-                }
-                DropdownMenu(expanded = exportMenu, onDismissRequest = { exportMenu = false }) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.s_exporter_en_word_docx)) },
-                        leadingIcon = { Icon(AppIcons.Document, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                    OutlinedButton(
                         onClick = {
-                            exportMenu = false
-                            exportPath = current.file.absolutePath
-                            docxLauncher.launch("${current.baseName}.docx")
+                            scope.launch {
+                                val intent = vm.buildShareIntentFor(current)
+                                if (intent != null) {
+                                    context.startActivity(
+                                        Intent.createChooser(intent, "Partager la transcription")
+                                    )
+                                }
+                            }
                         },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.s_exporter_en_pdf)) },
-                        leadingIcon = { Icon(AppIcons.Document, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        onClick = {
-                            exportMenu = false
-                            exportPath = current.file.absolutePath
-                            pdfLauncher.launch("${current.baseName}.pdf")
-                        },
-                    )
-                }
-            }
-        }
-        if (isTranscribing) {
-            Spacer(Modifier.height(10.dp))
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        }
-        lastError?.let { err ->
-            Spacer(Modifier.height(8.dp))
-            InlineBanner(
-                text = err,
-                icon = Icons.Filled.Warning,
-                container = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-
-        // ---- Synthèse (locale ou IA) ----
-        SectionCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconAvatar(
-                    icon = AppIcons.Sparkle,
-                    size = 30.dp,
-                    iconSize = 17.dp,
-                    shape = CircleShape,
-                    container = MaterialTheme.colorScheme.tertiaryContainer,
-                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                )
-                Spacer(Modifier.width(10.dp))
-                Text(stringResource(R.string.s_synthese), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                if (summary != null && !summaryBusy) {
-                    TextButton(onClick = { summaryExpanded = !summaryExpanded }) {
-                        Text(if (summaryExpanded) "Réduire" else "Afficher")
-                    }
-                }
-            }
-            val summaryText = summary
-            if (summaryText == null || summaryExpanded) {
-                Spacer(Modifier.height(8.dp))
-                TemplateChips(
-                    selected = current.template,
-                    enabled = !summaryBusy,
-                    onSelect = { vm.setSummaryTemplate(current.file, it) },
-                )
-            }
-            when {
-                summaryBusy -> {
-                    Spacer(Modifier.height(8.dp))
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(6.dp))
-                    HintText(
-                        if (vm.settings.aiSummaryEnabled && vm.hasAiApiKey()) {
-                            "Rédaction par Claude en cours…"
-                        } else {
-                            "Génération locale en cours…"
-                        }
-                    )
-                }
-                summaryText == null -> {
-                    Spacer(Modifier.height(6.dp))
-                    HintText(
-                        if (vm.settings.aiSummaryEnabled && vm.hasAiApiKey()) {
-                            "Rédigée par Claude à partir de la transcription (texte seul envoyé, jamais l'audio)."
-                        } else {
-                            "Points clés, décisions, actions, chiffres cités — générée sur l'appareil, sans envoi de données."
-                        }
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    FilledTonalButton(
-                        onClick = { vm.generateSummary(current.file) },
-                        enabled = !isTranscribing,
+                        modifier = Modifier.weight(1f),
                     ) {
-                        Icon(AppIcons.Sparkle, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
                         Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                        Text(stringResource(R.string.s_generer_la_synthese))
+                        Text(stringResource(R.string.s_partager), maxLines = 1)
                     }
-                }
-                else -> {
-                    Spacer(Modifier.height(6.dp))
-                    if (summaryExpanded) {
-                        MarkdownText(
-                            summaryText,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 300.dp)
-                                .verticalScroll(rememberScrollState()),
-                        )
-                    } else {
-                        MarkdownText(
-                            summaryText,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 104.dp)
-                                .clipToBounds(),
-                        )
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = {
-                            if (vm.copyText(MarkdownLite.toPlainText(summaryText))) vm.showMessage("Synthèse copiée")
-                        }) { Text(stringResource(R.string.s_copier)) }
-                        TextButton(
-                            onClick = { vm.generateSummary(current.file) },
+                    Box {
+                        FilledTonalIconButton(
+                            onClick = { exportMenu = true },
                             enabled = !isTranscribing,
-                        ) { Text(stringResource(R.string.s_regenerer)) }
+                        ) {
+                            Icon(AppIcons.Download, contentDescription = stringResource(R.string.s_exporter_en_word_ou_pdf))
+                        }
+                        DropdownMenu(expanded = exportMenu, onDismissRequest = { exportMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.s_exporter_en_word_docx)) },
+                                leadingIcon = { Icon(AppIcons.Document, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                onClick = {
+                                    exportMenu = false
+                                    exportPath = current.file.absolutePath
+                                    docxLauncher.launch("${current.baseName}.docx")
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.s_exporter_en_pdf)) },
+                                leadingIcon = { Icon(AppIcons.Document, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                onClick = {
+                                    exportMenu = false
+                                    exportPath = current.file.absolutePath
+                                    pdfLauncher.launch("${current.baseName}.pdf")
+                                },
+                            )
+                        }
                     }
                 }
-            }
-        }
-        Spacer(Modifier.height(12.dp))
+                if (isTranscribing) {
+                    Spacer(Modifier.height(10.dp))
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                lastError?.let { err ->
+                    Spacer(Modifier.height(8.dp))
+                    InlineBanner(
+                        text = err,
+                        icon = Icons.Filled.Warning,
+                        container = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
 
-        // ---- Questions à l'IA (seulement si l'IA est configurée) ----
-        if (vm.aiAvailable()) {
-            QaCard(
-                state = qa,
-                file = current.file,
-                enabled = !isTranscribing && !summaryBusy,
-                onAsk = { vm.askQuestion(current.file, it) },
-                onClear = { vm.clearQuestions() },
-            )
-            Spacer(Modifier.height(12.dp))
-        }
+                // ---- Synthèse (locale ou IA) ----
+                SectionCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconAvatar(
+                            icon = AppIcons.Sparkle,
+                            size = 30.dp,
+                            iconSize = 17.dp,
+                            shape = CircleShape,
+                            container = MaterialTheme.colorScheme.tertiaryContainer,
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(stringResource(R.string.s_synthese), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        if (summary != null && !summaryBusy) {
+                            TextButton(onClick = { summaryExpanded = !summaryExpanded }) {
+                                Text(if (summaryExpanded) "Réduire" else "Afficher")
+                            }
+                        }
+                    }
+                    val summaryText = summary
+                    if (summaryText == null || summaryExpanded) {
+                        Spacer(Modifier.height(8.dp))
+                        TemplateChips(
+                            selected = current.template,
+                            enabled = !summaryBusy,
+                            onSelect = { vm.setSummaryTemplate(current.file, it) },
+                        )
+                    }
+                    when {
+                        summaryBusy -> {
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Spacer(Modifier.height(6.dp))
+                            HintText(
+                                if (vm.settings.aiSummaryEnabled && vm.hasAiApiKey()) {
+                                    "Rédaction par Claude en cours…"
+                                } else {
+                                    "Génération locale en cours…"
+                                }
+                            )
+                        }
+                        summaryText == null -> {
+                            Spacer(Modifier.height(6.dp))
+                            HintText(
+                                if (vm.settings.aiSummaryEnabled && vm.hasAiApiKey()) {
+                                    "Rédigée par Claude à partir de la transcription (texte seul envoyé, jamais l'audio)."
+                                } else {
+                                    "Points clés, décisions, actions, chiffres cités — générée sur l'appareil, sans envoi de données."
+                                }
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            FilledTonalButton(
+                                onClick = { vm.generateSummary(current.file) },
+                                enabled = !isTranscribing,
+                            ) {
+                                Icon(AppIcons.Sparkle, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                                Text(stringResource(R.string.s_generer_la_synthese))
+                            }
+                        }
+                        else -> {
+                            Spacer(Modifier.height(6.dp))
+                            if (summaryExpanded) {
+                                MarkdownText(
+                                    summaryText,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 300.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                )
+                            } else {
+                                MarkdownText(
+                                    summaryText,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 104.dp)
+                                        .clipToBounds(),
+                                )
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = {
+                                    if (vm.copyText(MarkdownLite.toPlainText(summaryText))) vm.showMessage("Synthèse copiée")
+                                }) { Text(stringResource(R.string.s_copier)) }
+                                TextButton(
+                                    onClick = { vm.generateSummary(current.file) },
+                                    enabled = !isTranscribing,
+                                ) { Text(stringResource(R.string.s_regenerer)) }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
 
-        // ---- Actions à mener (issues de la synthèse ou saisies) ----
-        ActionsCard(
-            actions = current.actions,
-            enabled = !summaryBusy,
-            onToggle = { a, done -> vm.setActionDone(current.file, a.id, done) },
-            onSave = { vm.saveAction(current.file, it) },
-            onDelete = { vm.deleteAction(current.file, it.id) },
-        )
-        Spacer(Modifier.height(12.dp))
+                // ---- Questions à l'IA (seulement si l'IA est configurée) ----
+                if (vm.aiAvailable()) {
+                    QaCard(
+                        state = qa,
+                        file = current.file,
+                        enabled = !isTranscribing && !summaryBusy,
+                        onAsk = { vm.askQuestion(current.file, it) },
+                        onClear = { vm.clearQuestions() },
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
 
-        // ---- Chapitres (segments horodatés requis) ----
-        if (segments.isNotEmpty()) {
-            ChaptersCard(
-                chapters = current.chapters,
-                busy = chaptersBusy,
-                enabled = !isTranscribing,
-                ai = vm.aiAvailable(),
-                onGenerate = { vm.generateChapters(current.file) },
-                onOpen = { chapter ->
-                    if (current.hasAudio) vm.playFrom(current.file, chapter.startMs)
-                    val idx = segments.indexOfFirst { it.startMs >= chapter.startMs }.let { if (it < 0) segments.lastIndex else it }
-                    scope.launch { listState.animateScrollToItem(idx) }
-                },
-            )
-            Spacer(Modifier.height(12.dp))
-        }
+                // ---- Actions à mener (issues de la synthèse ou saisies) ----
+                ActionsCard(
+                    actions = current.actions,
+                    enabled = !summaryBusy,
+                    onToggle = { a, done -> vm.setActionDone(current.file, a.id, done) },
+                    onSave = { vm.saveAction(current.file, it) },
+                    onDelete = { vm.deleteAction(current.file, it.id) },
+                )
+                Spacer(Modifier.height(12.dp))
+
+                // ---- Chapitres (segments horodatés requis) ----
+                if (segments.isNotEmpty()) {
+                    ChaptersCard(
+                        chapters = current.chapters,
+                        busy = chaptersBusy,
+                        enabled = !isTranscribing,
+                        ai = vm.aiAvailable(),
+                        onGenerate = { vm.generateChapters(current.file) },
+                        onOpen = { chapter ->
+                            if (current.hasAudio) vm.playFrom(current.file, chapter.startMs)
+                            val idx = segments.indexOfFirst { it.startMs >= chapter.startMs }.let { if (it < 0) segments.lastIndex else it }
+                            scope.launch { listState.animateScrollToItem(idx + segmentOffset) }
+                        },
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+            } // Column (en-tête)
+        } // item(header)
 
         // ---- Transcription ----
         if (segments.isNotEmpty()) {
-            // Relecture assistée : passages sous le seuil de confiance teintés, chiffres et dates
-            // soulignés, « Suivant » saute de passage douteux en passage douteux
-            val doubtful = remember(segments) { segments.indices.filter { ReviewMarks.isDoubtful(segments[it].confidence) } }
-            val hasConfidence = remember(segments) { segments.any { it.confidence >= 0f } }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.s_transcription), style = MaterialTheme.typography.titleSmall)
-                Spacer(Modifier.width(8.dp))
-                FilterChip(
-                    selected = reviewMode,
-                    onClick = { reviewMode = !reviewMode },
-                    label = { Text(if (doubtful.isEmpty()) "Vérifier" else "Vérifier (${doubtful.size})", maxLines = 1) },
-                )
-                Spacer(Modifier.weight(1f))
-                if (reviewMode && doubtful.isNotEmpty()) {
-                    TextButton(
-                        onClick = {
-                            val next = doubtful.firstOrNull { it > reviewCursor } ?: doubtful.first()
-                            reviewCursor = next
-                            scope.launch { listState.animateScrollToItem(next) }
-                            if (current.hasAudio) vm.playFrom(current.file, segments[next].startMs)
-                        },
-                    ) { Text(stringResource(R.string.s_suivant)) }
-                } else {
-                    Text(
-                        "Toucher : écouter · appui long : corriger",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            if (reviewMode) {
-                Text(
-                    when {
-                        !hasConfidence -> "Confiance du moteur indisponible pour cette transcription — relance « Transcrire » pour l'obtenir."
-                        doubtful.isEmpty() -> "Aucun passage sous 60 % de confiance. Montants, pourcentages et dates soulignés : à relire."
-                        else -> "${doubtful.size} passage${if (doubtful.size > 1) "s" else ""} sous 60 % de confiance (teinté${if (doubtful.size > 1) "s" else ""}) ; montants et dates soulignés."
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (current.segmentsStale) {
-                Text(
-                    "Passages non synchronisés avec le texte corrigé — relance « Transcrire » pour les réaligner.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            LazyColumn(state = listState, modifier = Modifier.weight(1f).heightIn(min = 120.dp)) {
-                itemsIndexed(segments) { i, seg ->
-                    val isCurrent = i == currentIndex
-                    val speakerChanged = multiSpeaker &&
-                        (i == 0 || segments[i - 1].speaker != seg.speaker)
-                    if (speakerChanged) {
-                        SpeakerLabel(
-                            speaker = seg.speaker,
-                            label = SpeakerNames.label(seg.speaker, current.speakerNames),
-                            modifier = Modifier
-                                .padding(top = if (i == 0) 0.dp else 10.dp, bottom = 4.dp)
-                                .clip(MaterialTheme.shapes.extraSmall)
-                                .clickable { speakerDialog = seg.speaker }
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
+            item(key = "transcript-head") {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.s_transcription), style = MaterialTheme.typography.titleSmall)
+                        Spacer(Modifier.width(8.dp))
+                        FilterChip(
+                            selected = reviewMode,
+                            onClick = { reviewMode = !reviewMode },
+                            label = { Text(if (doubtful.isEmpty()) "Vérifier" else "Vérifier (${doubtful.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                        Spacer(Modifier.weight(1f))
+                        if (reviewMode && doubtful.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    val next = doubtful.firstOrNull { it > reviewCursor } ?: doubtful.first()
+                                    reviewCursor = next
+                                    scope.launch { listState.animateScrollToItem(next + segmentOffset) }
+                                    if (current.hasAudio) vm.playFrom(current.file, segments[next].startMs)
+                                },
+                            ) { Text(stringResource(R.string.s_suivant)) }
+                        } else {
+                            Text(
+                                "Toucher : écouter · appui long : corriger",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (reviewMode) {
+                        Text(
+                            when {
+                                !hasConfidence -> "Confiance du moteur indisponible pour cette transcription — relance « Transcrire » pour l'obtenir."
+                                doubtful.isEmpty() -> "Aucun passage sous 60 % de confiance. Montants, pourcentages et dates soulignés : à relire."
+                                else -> "${doubtful.size} passage${if (doubtful.size > 1) "s" else ""} sous 60 % de confiance (teinté${if (doubtful.size > 1) "s" else ""}) ; montants et dates soulignés."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    SegmentRow(
-                        segment = seg,
-                        isCurrent = isCurrent,
-                        doubtful = reviewMode && ReviewMarks.isDoubtful(seg.confidence),
-                        highlightFigures = reviewMode,
-                        onClick = { vm.playFrom(current.file, seg.startMs) },
-                        onLongClick = { editSegment = i },
+                    if (current.segmentsStale) {
+                        Text(
+                            "Passages non synchronisés avec le texte corrigé — relance « Transcrire » pour les réaligner.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                } // Column (en-tête de transcription)
+            } // item(transcript-head)
+            itemsIndexed(segments) { i, seg ->
+                val isCurrent = i == currentIndex
+                val speakerChanged = multiSpeaker &&
+                    (i == 0 || segments[i - 1].speaker != seg.speaker)
+                if (speakerChanged) {
+                    SpeakerLabel(
+                        speaker = seg.speaker,
+                        label = SpeakerNames.label(seg.speaker, current.speakerNames),
+                        modifier = Modifier
+                            .padding(top = if (i == 0) 0.dp else 10.dp, bottom = 4.dp)
+                            .clip(MaterialTheme.shapes.extraSmall)
+                            .clickable { speakerDialog = seg.speaker }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                     )
                 }
-                item { Spacer(Modifier.height(24.dp)) }
+                SegmentRow(
+                    segment = seg,
+                    isCurrent = isCurrent,
+                    doubtful = reviewMode && ReviewMarks.isDoubtful(seg.confidence),
+                    highlightFigures = reviewMode,
+                    onClick = { vm.playFrom(current.file, seg.startMs) },
+                    onLongClick = { editSegment = i },
+                )
             }
+            item { Spacer(Modifier.height(24.dp)) }
         } else {
-            SectionCard(modifier = Modifier.weight(1f), contentPadding = PaddingValues(14.dp)) {
-                Box(modifier = Modifier.fillMaxHeight()) {
-                    when {
-                        fileTranscript.isNotBlank() -> Text(
-                            fileTranscript,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                        )
-                        current.hasAudio -> EmptyState(
-                            icon = AppIcons.Waveform,
-                            title = "Pas encore de transcription",
-                            body = "« Transcrire » génère le texte et les passages interactifs " +
-                                "(lecture synchronisée).",
-                        )
-                        current.transcript.isNotBlank() -> Text(
-                            current.transcript,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                        )
-                        else -> EmptyState(
-                            icon = AppIcons.Document,
-                            title = "Aucune transcription",
-                            body = "Cet enregistrement ne contient pas de texte.",
-                        )
+            item(key = "transcript-empty") {
+                SectionCard(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp, max = 480.dp),
+                    contentPadding = PaddingValues(14.dp),
+                ) {
+                    Box(modifier = Modifier.fillMaxHeight()) {
+                        when {
+                            fileTranscript.isNotBlank() -> Text(
+                                fileTranscript,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                            )
+                            current.hasAudio -> EmptyState(
+                                icon = AppIcons.Waveform,
+                                title = "Pas encore de transcription",
+                                body = "« Transcrire » génère le texte et les passages interactifs " +
+                                    "(lecture synchronisée).",
+                            )
+                            current.transcript.isNotBlank() -> Text(
+                                current.transcript,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                            )
+                            else -> EmptyState(
+                                icon = AppIcons.Document,
+                                title = "Aucune transcription",
+                                body = "Cet enregistrement ne contient pas de texte.",
+                            )
+                        }
                     }
                 }
             }
@@ -714,7 +741,7 @@ private fun DossierDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         suggestions.forEach { d ->
-                            AssistChip(onClick = { value = d }, label = { Text(d, maxLines = 1) })
+                            AssistChip(onClick = { value = d }, label = { Text(d, maxLines = 1, overflow = TextOverflow.Ellipsis) })
                         }
                     }
                 }
@@ -892,7 +919,7 @@ private fun ChaptersCard(
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.width(52.dp),
                             )
-                            Text(c.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                            Text(c.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         }
                     }
                 }
@@ -1042,7 +1069,7 @@ private fun TemplateChips(selected: String, enabled: Boolean, onSelect: (String)
                 selected = t.id == current.id,
                 onClick = { onSelect(t.id) },
                 enabled = enabled,
-                label = { Text(t.label, maxLines = 1) },
+                label = { Text(t.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             )
         }
     }
@@ -1143,7 +1170,7 @@ private fun SpeakerLabel(speaker: Int, label: String, modifier: Modifier = Modif
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(8.dp).background(color, CircleShape))
         Spacer(Modifier.width(6.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = color)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.width(4.dp))
         Text(
             "✎",

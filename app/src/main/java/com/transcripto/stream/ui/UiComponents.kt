@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,6 +59,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -208,7 +211,13 @@ fun StatusPill(
         } else {
             Box(Modifier.size(8.dp).background(color, CircleShape))
         }
-        Text(text, style = MaterialTheme.typography.labelMedium, color = color)
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -233,7 +242,15 @@ fun MetaChip(
         if (icon != null) {
             Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(13.dp))
         }
-        Text(text, style = MaterialTheme.typography.labelSmall, color = tint)
+        // Une puce est une métadonnée courte : jamais de retour à la ligne (elle ferait
+        // grandir la puce et pousserait les suivantes hors de l'écran).
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -293,6 +310,7 @@ fun InlineBanner(
 }
 
 /** État vide : illustration, titre, explication et actions. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EmptyState(
     icon: ImageVector,
@@ -327,7 +345,11 @@ fun EmptyState(
         )
         if (primaryLabel != null && onPrimary != null) {
             Spacer(Modifier.height(20.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // FlowRow : deux boutons pleine largeur peuvent dépasser sur écran étroit
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 FilledTonalButton(onClick = onPrimary) { Text(primaryLabel) }
                 if (secondaryLabel != null && onSecondary != null) {
                     OutlinedButton(onClick = onSecondary) { Text(secondaryLabel) }
@@ -539,7 +561,7 @@ fun MarkdownText(markdown: String, modifier: Modifier = Modifier) {
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(end = 8.dp),
                     )
-                    Text(richText(block.text), style = MaterialTheme.typography.bodyMedium)
+                    Text(richText(block.text), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 }
                 is MdBlock.Paragraph -> {
                     val spans = MarkdownLite.spans(block.text)

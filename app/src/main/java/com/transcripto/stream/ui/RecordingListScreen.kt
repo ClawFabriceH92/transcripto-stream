@@ -252,7 +252,7 @@ fun RecordingListScreen(
                     FilterChip(
                         selected = dossierFilter == d,
                         onClick = { vm.setDossierFilter(if (dossierFilter == d) null else d) },
-                        label = { Text(d, maxLines = 1) },
+                        label = { Text(d, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingIcon = {
                             Icon(AppIcons.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
                         },
@@ -549,7 +549,10 @@ private fun RecordingCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(5.dp))
+                // Une ligne de puces peut dépasser la largeur de la carte (dossier long,
+                // police agrandie) : elle défile au lieu d'être rognée.
                 Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

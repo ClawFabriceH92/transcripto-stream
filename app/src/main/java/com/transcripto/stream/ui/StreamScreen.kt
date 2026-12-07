@@ -433,7 +433,7 @@ private fun BatchImportDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         dossiers.forEach { d ->
-                            AssistChip(onClick = { dossier = d }, label = { Text(d, maxLines = 1) })
+                            AssistChip(onClick = { dossier = d }, label = { Text(d, maxLines = 1, overflow = TextOverflow.Ellipsis) })
                         }
                     }
                 }
@@ -445,7 +445,7 @@ private fun BatchImportDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     SummaryTemplates.ALL.forEach { t ->
-                        FilterChip(selected = t.id == template, onClick = { template = t.id }, label = { Text(t.label, maxLines = 1) })
+                        FilterChip(selected = t.id == template, onClick = { template = t.id }, label = { Text(t.label, maxLines = 1, overflow = TextOverflow.Ellipsis) })
                     }
                 }
             }
@@ -496,7 +496,7 @@ private fun NameRecordingDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         dossiers.forEach { d ->
-                            AssistChip(onClick = { dossier = d }, label = { Text(d, maxLines = 1) })
+                            AssistChip(onClick = { dossier = d }, label = { Text(d, maxLines = 1, overflow = TextOverflow.Ellipsis) })
                         }
                     }
                 }
@@ -515,7 +515,7 @@ private fun NameRecordingDialog(
                         FilterChip(
                             selected = template == t.id,
                             onClick = { template = t.id },
-                            label = { Text(t.label, maxLines = 1) },
+                            label = { Text(t.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
                 }
@@ -776,7 +776,7 @@ private fun MainScreen(vm: StreamViewModel, snackbarHostState: SnackbarHostState
                         modifier = Modifier.size(SegmentedButtonDefaults.IconSize),
                     )
                 },
-                label = { Text(stringResource(R.string.s_google), maxLines = 1) },
+                label = { Text(stringResource(R.string.s_google), maxLines = 1, overflow = TextOverflow.Ellipsis) },
             )
             SegmentedButton(
                 selected = selectedEngine == "whisper",
@@ -790,7 +790,7 @@ private fun MainScreen(vm: StreamViewModel, snackbarHostState: SnackbarHostState
                         modifier = Modifier.size(SegmentedButtonDefaults.IconSize),
                     )
                 },
-                label = { Text(stringResource(R.string.s_whisper_local), maxLines = 1) },
+                label = { Text(stringResource(R.string.s_whisper_local), maxLines = 1, overflow = TextOverflow.Ellipsis) },
             )
         }
         Spacer(Modifier.height(10.dp))
@@ -827,10 +827,12 @@ private fun MainScreen(vm: StreamViewModel, snackbarHostState: SnackbarHostState
                 MetaChip(
                     text = if (selectedEngine == "google") "Google · cloud" else "Whisper · local",
                     icon = if (selectedEngine == "google") AppIcons.Cloud else AppIcons.Shield,
+                    // onPrimaryContainer et non primary : primary sur primaryContainer ne
+                    // donne que 4,44:1 en thème clair (< 4,5 requis pour ce texte de 12 sp).
                     tint = if (selectedEngine == "google") {
                         MaterialTheme.colorScheme.tertiary
                     } else {
-                        MaterialTheme.colorScheme.primary
+                        MaterialTheme.colorScheme.onPrimaryContainer
                     },
                     container = if (selectedEngine == "google") {
                         MaterialTheme.colorScheme.tertiaryContainer
@@ -899,6 +901,10 @@ private fun MainScreen(vm: StreamViewModel, snackbarHostState: SnackbarHostState
                         } else {
                             MaterialTheme.colorScheme.error
                         },
+                        // Poids : sans lui, le texte est mesuré à la largeur totale et
+                        // dépasse de la carte en centrant l'icône à gauche.
+                        modifier = Modifier.weight(1f),
+                        textAlign = TextAlign.Center,
                     )
                 }
             }
@@ -916,6 +922,7 @@ private fun MainScreen(vm: StreamViewModel, snackbarHostState: SnackbarHostState
                         lastError ?: "",
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
@@ -1177,7 +1184,10 @@ private fun LastRecordingCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     MetaChip(text = "Dernier enregistrement")
                     if (encrypted) MetaChip(text = "Chiffré", icon = Icons.Filled.Lock, contentDescription = stringResource(R.string.s_chiffre))
                     if (!hasAudio) MetaChip(text = "Texte seul", icon = AppIcons.Document)
@@ -1250,7 +1260,7 @@ private fun LastRecordingCard(
                         modifier = Modifier.size(ButtonDefaults.IconSize),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(if (isPlaying) "Arrêter" else "Écouter", maxLines = 1)
+                    Text(if (isPlaying) "Arrêter" else "Écouter", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 FilledTonalButton(
                     onClick = onTranscribe,
@@ -1260,7 +1270,7 @@ private fun LastRecordingCard(
                 ) {
                     Icon(AppIcons.Waveform, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (isTranscribing) "En cours…" else "Transcrire", maxLines = 1)
+                    Text(if (isTranscribing) "En cours…" else "Transcrire", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 SpeedChip(speed = speed, onClick = onSpeed)
             } else {
@@ -1271,7 +1281,7 @@ private fun LastRecordingCard(
                 ) {
                     Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
                     Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.s_partager), maxLines = 1)
+                    Text(stringResource(R.string.s_partager), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(
                     onClick = onEdit,
@@ -1280,7 +1290,7 @@ private fun LastRecordingCard(
                 ) {
                     Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
                     Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.s_corriger), maxLines = 1)
+                    Text(stringResource(R.string.s_corriger), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
