@@ -1,3 +1,13 @@
+# Transcripto Stream v0.15.3
+
+APK **complet et signé** (binaires whisper.cpp + modèle Base embarqués).
+
+## Correctif v0.15.3 — qualité de la transcription en direct
+
+- **Contexte glissant** : chaque fenêtre est transcrite en donnant au modèle la fin du texte déjà validé, en plus du vocabulaire du cabinet. La ponctuation, les noms propres et la continuité des phrases s'en trouvent nettement améliorés, sans réintroduire de doublons puisque la fusion ne garde que la partie neuve.
+- **Recommandation de modèle** : le modèle Base embarqué reste volontairement léger et produit des erreurs en français. Pour une qualité correcte en direct, télécharger **Small quantisé** dans Réglages → Modèle Whisper (190 Mo, nettement meilleur en français). Medium ou Large-v3 Turbo pour la transcription différée.
+- Rappel de la v0.15.2 : conservation du texte toutes les 7 s, indicateur visible, récupération de session après plantage.
+
 # Transcripto Stream v0.15.2
 
 APK **complet et signé** (binaires whisper.cpp + modèle Base embarqués).

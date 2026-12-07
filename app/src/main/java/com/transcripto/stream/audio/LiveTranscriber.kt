@@ -265,8 +265,19 @@ class LiveTranscriber(
     /** Transcrit une fenêtre audio et fusionne le résultat dans le texte en direct. */
     private suspend fun runWindow(pcm: ByteArray, prompt: String) {
         transcribing = true
+        // Contexte glissant : donner à Whisper la fin du texte déjà validé améliore la
+        // continuité (ponctuation, noms propres, cohérence) sans réintroduire de doublon,
+        // puisque la fusion ne garde que la partie neuve de la fenêtre.
+        val contexte = buildString {
+            val fin = validatedText.takeLast(220)
+                .replace("⭐", "")
+                .replace(Regex("\\[[^\\]]*\\]"), "")
+                .trim()
+            if (fin.isNotEmpty()) append(fin).append(' ')
+            if (prompt.isNotBlank()) append(prompt)
+        }.trim()
         val res = try {
-            lock.withLock { engine.transcribe(pcm, settings.language, prompt) }
+            lock.withLock { engine.transcribe(pcm, settings.language, contexte) }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
