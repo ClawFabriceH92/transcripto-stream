@@ -8,6 +8,12 @@ import com.transcripto.stream.stt.StreamResult
 import java.io.File
 
 /**
+ * Verrou des lectures-modifications-écritures du `.meta`, partagé par toutes les
+ * instances du dépôt du processus (ViewModel, service, assistant IA).
+ */
+private val VERROU_META = Any()
+
+/**
  * Dépôt des enregistrements : un dossier plat où chaque enregistrement est un
  * fichier principal (« base.wav », « base.wav.enc » ou « base.txt » seul) entouré
  * de fichiers frères (.txt, .srt, .json, .md, .meta). Toutes les E/S texte passent
@@ -104,16 +110,25 @@ class RecordingRepository(private val root: File) {
 
     fun writeMeta(file: File, meta: RecordingMeta) {
         val f = RecordingNames.metaSibling(file)
-        try {
-            if (meta.isEmpty) f.delete() else TextVault.write(f, MetaCodec.toJson(meta))
-        } catch (e: Exception) {
-            Log.e(TAG, "writeMeta: ${e.message}")
+        synchronized(VERROU_META) {
+            try {
+                if (meta.isEmpty) f.delete() else TextVault.write(f, MetaCodec.toJson(meta))
+            } catch (e: Exception) {
+                Log.e(TAG, "writeMeta: ${e.message}")
+            }
         }
     }
 
-    /** Relit puis réécrit le .meta transformé — la relecture évite d'écraser une saisie concurrente. */
+    /**
+     * Relit puis réécrit le .meta transformé, sous verrou : sans lui, deux mises à
+     * jour simultanées (cocher une action pendant qu'une synthèse écrit le .meta)
+     * partaient du même état et la dernière écrasait l'autre — action cochée perdue,
+     * ou nom d'intervenant saisi pendant l'appel remplacé par l'ancien.
+     */
     fun updateMeta(file: File, transform: (RecordingMeta) -> RecordingMeta) {
-        writeMeta(file, transform(readMeta(file)))
+        synchronized(VERROU_META) {
+            writeMeta(file, transform(readMeta(file)))
+        }
     }
 
     /** Nomme (ou dé-nomme si vide) un intervenant ; le .txt garde « [Intervenant N] ». */
