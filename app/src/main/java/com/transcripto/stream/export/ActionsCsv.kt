@@ -64,13 +64,25 @@ object ActionsCsv {
         return bom + construire(lignes).toByteArray(Charsets.UTF_8)
     }
 
-    /** Échappement CSV : guillemets doublés, cellule citée si elle contient un séparateur. */
+    /**
+     * Échappement CSV : neutralisation des formules, guillemets doublés, cellule citée
+     * si elle contient un séparateur.
+     *
+     * Une cellule commençant par `=`, `+`, `-`, `@` ou une tabulation serait interprétée
+     * comme une formule par Excel/LibreOffice : le texte des actions venant de la parole
+     * ou d'un modèle, un passage dicté « =HYPERLINK(...) » s'exécuterait à l'ouverture.
+     * On préfixe d'une apostrophe (affichée comme texte, non évaluée).
+     */
     fun cellule(valeur: String): String {
         val propre = valeur.replace("\r", " ").replace("\n", " ").trim()
-        return if (propre.contains(';') || propre.contains('"')) {
-            "\"" + propre.replace("\"", "\"\"") + "\""
+        val neutralisee = if (propre.isNotEmpty() && propre[0] in CARACTERES_FORMULE) "'$propre" else propre
+        return if (neutralisee.contains(';') || neutralisee.contains('"')) {
+            "\"" + neutralisee.replace("\"", "\"\"") + "\""
         } else {
-            propre
+            neutralisee
         }
     }
+
+    /** Premiers caractères qu'un tableur interprète comme le début d'une formule. */
+    private const val CARACTERES_FORMULE = "=+-@\t"
 }

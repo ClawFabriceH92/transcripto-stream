@@ -65,6 +65,21 @@ class ActionsCsvTest {
     }
 
     @Test
+    fun `une valeur qui ressemble a une formule est neutralisee`() {
+        // Texte de la transcription ou d'un modèle : ne doit jamais devenir une formule active
+        assertEquals("\"'=HYPERLINK(\"\"http://x\"\")\"", ActionsCsv.cellule("=HYPERLINK(\"http://x\")"))
+        assertEquals("'+33 6 12 34 56 78", ActionsCsv.cellule("+33 6 12 34 56 78"))
+        assertEquals("'-1", ActionsCsv.cellule("-1"))
+        assertEquals("'@SUM(A1)", ActionsCsv.cellule("@SUM(A1)"))
+        assertEquals("'=1+1", ActionsCsv.cellule("	=1+1"))
+    }
+
+    @Test
+    fun `une cellule vide reste vide`() {
+        assertEquals("", ActionsCsv.cellule("   "))
+    }
+
+    @Test
     fun `le fichier commence par le BOM UTF-8`() {
         val octets = ActionsCsv.octets(listOf(ligne()))
 
