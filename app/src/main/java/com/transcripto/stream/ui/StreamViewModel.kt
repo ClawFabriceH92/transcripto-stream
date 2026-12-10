@@ -541,11 +541,21 @@ class StreamViewModel(
     // ================= PIN =================
 
     fun unlock(pin: String) {
+        val attente = settings.pinLockedForMs()
+        if (attente > 0) {
+            _pinError.value = "Trop d'essais — réessaie dans ${(attente + 999) / 1000} s"
+            return
+        }
         if (settings.verifyPin(pin)) {
             _locked.value = false
             _pinError.value = null
         } else {
-            _pinError.value = "Code incorrect"
+            val restant = settings.pinLockedForMs()
+            _pinError.value = if (restant > 0) {
+                "Code incorrect — réessaie dans ${(restant + 999) / 1000} s"
+            } else {
+                "Code incorrect"
+            }
         }
     }
 

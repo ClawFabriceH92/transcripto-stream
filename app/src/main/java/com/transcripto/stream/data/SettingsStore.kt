@@ -2,6 +2,10 @@ package com.transcripto.stream.data
 
 import android.content.Context
 import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 /**
  * Réglages persistés de l'app (SharedPreferences).
@@ -55,10 +59,18 @@ class SettingsStore(context: Context) {
         get() = prefs.getLong("last_backup_at", 0L)
         set(v) = prefs.edit().putLong("last_backup_at", v).apply()
 
-    // ---- PIN (hash SHA-256, vide = désactivé) ----
+    // ---- PIN (PBKDF2-HMAC-SHA256 salé, vide = désactivé) ----
     var pinHash: String
         get() = prefs.getString("pin_hash", "") ?: ""
         set(v) = prefs.edit().putString("pin_hash", v).apply()
+
+    /** Tentatives échouées consécutives (persistant : un redémarrage ne remet pas le compteur à zéro). */
+    val pinFailures: Int
+        get() = prefs.getInt("pin_failures", 0)
+
+    /** Instant (ms) avant lequel toute tentative est refusée ; 0 = aucune attente en cours. */
+    val pinLockedUntil: Long
+        get() = prefs.getLong("pin_locked_until", 0L)
 
     // ---- Chiffrement des WAV (AES-GCM, clé AndroidKeyStore) ----
     var encryptWav: Boolean
@@ -183,15 +195,42 @@ class SettingsStore(context: Context) {
 
     fun setPin(pin: String) {
         pinHash = hashPin(pin)
+        resetPinFailures()
     }
 
+    /**
+     * Vérifie le PIN en tenant compte du limiteur d'essais.
+     *
+     * Un échec incrémente un compteur persistant et impose un délai croissant
+     * (voir [delaiEchecsMs]) : les 10 000 combinaisons d'un PIN à 4 chiffres ne
+     * peuvent plus être essayées en quelques secondes depuis l'écran de verrouillage.
+     */
     fun verifyPin(pin: String): Boolean {
-        val h = pinHash
-        return h.isNotEmpty() && h == hashPin(pin)
+        if (pinLockedForMs() > 0) return false
+        if (pinHash.isNotEmpty() && hashMatches(pin, pinHash)) {
+            // Ancien hash SHA-256 non salé : migré silencieusement vers PBKDF2 au premier succès
+            if (!pinHash.startsWith(PREFIXE_PBKDF2)) pinHash = hashPin(pin)
+            resetPinFailures()
+            return true
+        }
+        val echecs = pinFailures + 1
+        val attente = delaiEchecsMs(echecs)
+        val editeur = prefs.edit().putInt("pin_failures", echecs)
+        if (attente > 0) editeur.putLong("pin_locked_until", System.currentTimeMillis() + attente)
+        editeur.apply()
+        return false
+    }
+
+    /** Millisecondes restantes avant d'accepter une nouvelle tentative (0 = aucune attente). */
+    fun pinLockedForMs(): Long = (pinLockedUntil - System.currentTimeMillis()).coerceAtLeast(0L)
+
+    fun resetPinFailures() {
+        prefs.edit().remove("pin_failures").remove("pin_locked_until").apply()
     }
 
     fun clearPin() {
         pinHash = ""
+        resetPinFailures()
     }
 
     companion object {
@@ -200,9 +239,55 @@ class SettingsStore(context: Context) {
         const val DEFAULT_AUTO_LOCK_MINUTES = -1
         val DEFAULT_VOCAB = "CAC, commissaire aux comptes, commissariat aux comptes, exercice, normes, audit, bilan, expert-comptable, comptabilité, résultat, bilan comptable, contrôle légal, mission légale"
 
-        fun hashPin(pin: String): String {
-            val bytes = MessageDigest.getInstance("SHA-256").digest(pin.toByteArray())
-            return bytes.joinToString("") { "%02x".format(it) }
+        /** Itérations PBKDF2 : coût ≈ quelques dizaines de ms sur un téléphone, 10 000 essais ne sont plus instantanés. */
+        const val PIN_ITERATIONS = 120_000
+        private const val PREFIXE_PBKDF2 = "pbkdf2"
+        private const val TAILLE_SEL = 16
+        private const val TAILLE_HASH = 32
+
+        /** Délai imposé après [echecs] tentatives manquées consécutives. */
+        fun delaiEchecsMs(echecs: Int): Long = when {
+            echecs < 3 -> 0L
+            echecs < 5 -> 5_000L
+            echecs < 7 -> 30_000L
+            echecs < 10 -> 120_000L
+            else -> 600_000L
         }
+
+        /** Dérivation lente et salée : « pbkdf2$itérations$sel(base64)$empreinte(base64) ». */
+        fun hashPin(pin: String, iterations: Int = PIN_ITERATIONS): String {
+            val sel = ByteArray(TAILLE_SEL).also { SecureRandom().nextBytes(it) }
+            val empreinte = pbkdf2(pin, sel, iterations)
+            return "$PREFIXE_PBKDF2\$$iterations\$${Base64.getEncoder().encodeToString(sel)}\$${Base64.getEncoder().encodeToString(empreinte)}"
+        }
+
+        /** Compare [pin] à un hash stocké (format PBKDF2 courant ou ancien SHA-256 non salé). */
+        fun hashMatches(pin: String, stocke: String): Boolean {
+            if (stocke.isEmpty()) return false
+            if (!stocke.startsWith("$PREFIXE_PBKDF2$")) {
+                // Ancien format : SHA-256 hexadécimal, accepté le temps de la migration
+                return MessageDigest.isEqual(sha256Hex(pin).toByteArray(), stocke.toByteArray())
+            }
+            val morceaux = stocke.split('$')
+            if (morceaux.size != 4) return false
+            val iterations = morceaux[1].toIntOrNull() ?: return false
+            if (iterations <= 0) return false
+            val sel = runCatching { Base64.getDecoder().decode(morceaux[2]) }.getOrNull() ?: return false
+            val attendu = runCatching { Base64.getDecoder().decode(morceaux[3]) }.getOrNull() ?: return false
+            return MessageDigest.isEqual(pbkdf2(pin, sel, iterations), attendu)
+        }
+
+        private fun pbkdf2(pin: String, sel: ByteArray, iterations: Int): ByteArray {
+            val spec = PBEKeySpec(pin.toCharArray(), sel, iterations, TAILLE_HASH * 8)
+            return try {
+                SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+            } finally {
+                spec.clearPassword()
+            }
+        }
+
+        private fun sha256Hex(pin: String): String =
+            MessageDigest.getInstance("SHA-256").digest(pin.toByteArray())
+                .joinToString("") { "%02x".format(it) }
     }
 }

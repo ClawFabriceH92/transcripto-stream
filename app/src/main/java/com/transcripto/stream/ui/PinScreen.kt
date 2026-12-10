@@ -72,6 +72,11 @@ fun PinScreen(
     LaunchedEffect(canBiometric) {
         if (canBiometric) showPrompt()
     }
+    // Échec : vider la saisie, sinon le pavé reste bloqué à 4 chiffres et l'utilisateur
+    // ne peut plus réessayer (le PIN est validé automatiquement au 4e chiffre).
+    LaunchedEffect(pinError) {
+        if (pinError != null) pin = ""
+    }
 
     Column(
         modifier = Modifier
