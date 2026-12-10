@@ -1429,7 +1429,10 @@ class StreamViewModel(
     }
 
     fun setOllamaUrl(valeur: String) {
-        settings.ollamaUrl = valeur.trim().ifBlank { OllamaSummarizer.URL_DEFAUT }
+        val adresse = OllamaSummarizer.normaliser(valeur)
+        settings.ollamaUrl = adresse
+        // Validation immédiate (schéma, hôte du LAN) : l'erreur s'affiche sous le champ
+        _etatOllama.value = OllamaSummarizer.valider(adresse)
     }
 
     fun setOllamaModel(valeur: String) {

@@ -1,6 +1,8 @@
 package com.transcripto.stream.summary
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -52,6 +54,40 @@ class OllamaSummarizerTest {
     fun `adresse normalisee sans barre oblique finale`() {
         assertEquals("http://192.168.0.162:11434", OllamaSummarizer.normaliser(" http://192.168.0.162:11434/ "))
         assertEquals(OllamaSummarizer.URL_DEFAUT, OllamaSummarizer.normaliser(""))
+    }
+
+    @Test
+    fun `une adresse http hors du reseau local est refusee`() {
+        // Une adresse publique en clair ferait sortir le verbatim sur Internet
+        assertNotNull(OllamaSummarizer.valider("http://mon-vps.example:11434"))
+        assertNotNull(OllamaSummarizer.valider("http://203.0.113.10:11434"))
+        assertNotNull(OllamaSummarizer.valider("ftp://192.168.0.162"))
+        // LAN, boucle locale et HTTPS distant sont acceptés
+        assertNull(OllamaSummarizer.valider("http://192.168.1.20:11434"))
+        assertNull(OllamaSummarizer.valider("http://10.0.0.5:11434"))
+        assertNull(OllamaSummarizer.valider("http://172.16.3.4:11434"))
+        assertNull(OllamaSummarizer.valider("http://localhost:11434"))
+        assertNull(OllamaSummarizer.valider("https://ollama.example.com"))
+    }
+
+    @Test
+    fun `le schema manquant est complete en http`() {
+        assertEquals("http://192.168.1.20:11434", OllamaSummarizer.normaliser("192.168.1.20:11434"))
+    }
+
+    @Test
+    fun `une adresse publique en http ne recoit jamais le verbatim`() {
+        val transport = TransportFactice("## Points clés")
+
+        val resultat = OllamaSummarizer.summarize(
+            url = "http://exemple.fr:11434",
+            modele = "ministral-3:8b",
+            input = input,
+            transport = transport,
+        )
+
+        assertTrue(resultat is AiSummaryResult.Failed)
+        assertNull(transport.dernierPrompt)
     }
 
     @Test

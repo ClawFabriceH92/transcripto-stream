@@ -85,8 +85,10 @@ class AiAssistant(
         val open = openActionLines(meta.dossier, file)
         val provider = settings.aiProvider.lowercase(Locale.ROOT)
         val markdown = when {
-            // Synthèse par le modèle local du réseau domestique : rien ne sort du LAN
-            provider == "ollama" -> {
+            // Synthèse par le modèle local du réseau domestique : rien ne sort du LAN,
+            // et seulement si l'interrupteur « Synthèse rédigée par l'IA » est actif
+            // (sinon le verbatim partirait sur le réseau sans consentement explicite).
+            settings.aiSummaryEnabled && provider == "ollama" -> {
                 val named = input.copy(transcript = SpeakerNames.apply(text, names))
                 when (
                     val r = OllamaSummarizer.summarize(
@@ -141,7 +143,7 @@ class AiAssistant(
             }
             when {
                 failure != null -> "$failure — synthèse locale générée à la place"
-                provider == "ollama" -> "Synthèse par le modèle local prête"
+                settings.aiSummaryEnabled && provider == "ollama" -> "Synthèse par le modèle local prête"
                 key != null -> "Synthèse IA prête"
                 else -> "Synthèse prête"
             }

@@ -72,6 +72,7 @@ import com.transcripto.stream.data.RecordingItem
 import com.transcripto.stream.CrashLog
 import com.transcripto.stream.stt.ModelCatalog
 import com.transcripto.stream.summary.ClaudeSummarizer
+import com.transcripto.stream.summary.OllamaSummarizer
 import com.transcripto.stream.ui.theme.AppIcons
 import com.transcripto.stream.update.AutoUpdater
 import com.transcripto.stream.update.UpdateManager
@@ -384,6 +385,20 @@ fun SettingsScreen(vm: StreamViewModel) {
                 },
                 icon = AppIcons.Sparkle,
             )
+            // Interrupteur maître : sans lui, aucun fournisseur réseau (Ollama ou Claude)
+            // n'envoie le verbatim. Les puces ci-dessous sont donc grisées quand il est
+            // désactivé — auparavant, « Modèle du réseau » contournait ce consentement.
+            var aiEnabled by remember { mutableStateOf(settings.aiSummaryEnabled) }
+            SettingSwitchRow(
+                title = "Synthèse rédigée par l'IA",
+                subtitle = "Modèle du réseau (Ollama) ou Claude (cloud) : seul le texte de la transcription est envoyé, jamais l'audio. Désactivé, la synthèse reste une extraction locale sur l'appareil.",
+                checked = aiEnabled,
+                onChange = {
+                    aiEnabled = it
+                    vm.setAiSummaryEnabled(it)
+                },
+                icon = AppIcons.Cloud,
+            )
             // Fournisseur de la synthèse rédigée : extraction locale, modèle du
             // réseau domestique (Ollama) ou Claude (cloud).
             var provider by remember { mutableStateOf(settings.aiProvider) }
@@ -407,6 +422,7 @@ fun SettingsScreen(vm: StreamViewModel) {
                 ).forEach { (code, libelle) ->
                     FilterChip(
                         selected = provider == code,
+                        enabled = aiEnabled || code == "local",
                         onClick = {
                             provider = code
                             vm.setAiProvider(code)
@@ -415,13 +431,26 @@ fun SettingsScreen(vm: StreamViewModel) {
                     )
                 }
             }
-            if (provider == "ollama") {
+            if (aiEnabled && provider == "ollama") {
                 Column(modifier = Modifier.padding(horizontal = 8.dp)) {
+                    val hoteOllama = remember(ollamaUrl) {
+                        runCatching { java.net.URI(OllamaSummarizer.normaliser(ollamaUrl)).host }.getOrNull()
+                    }
+                    val surLeLan = hoteOllama == null || OllamaSummarizer.hoteLocal(hoteOllama)
                     Text(
-                        "Le verbatim part sur le serveur Ollama du réseau domestique : " +
-                            "aucun texte n'est envoyé à un service extérieur.",
+                        if (surLeLan) {
+                            "Le verbatim part sur le serveur Ollama du réseau domestique : " +
+                                "aucun texte n'est envoyé à un service extérieur."
+                        } else {
+                            "Attention : ce serveur n'est pas sur le réseau local. La transcription " +
+                                "quitte ton réseau et part vers un service extérieur (HTTPS)."
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (surLeLan) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
                     )
                     OutlinedTextField(
                         value = ollamaUrl,
@@ -459,17 +488,6 @@ fun SettingsScreen(vm: StreamViewModel) {
                 }
             }
 
-            var aiEnabled by remember { mutableStateOf(settings.aiSummaryEnabled) }
-            SettingSwitchRow(
-                title = "Synthèse rédigée par l'IA (Claude)",
-                subtitle = "Via l'API Anthropic avec ta clé : seul le texte de la transcription est envoyé, jamais l'audio ; facturé sur ton compte Anthropic. Sans clé, hors ligne ou en cas d'erreur : synthèse locale.",
-                checked = aiEnabled,
-                onChange = {
-                    aiEnabled = it
-                    vm.setAiSummaryEnabled(it)
-                },
-                icon = AppIcons.Cloud,
-            )
             if (aiEnabled) {
                 Column(modifier = Modifier.padding(horizontal = 8.dp)) {
                     Spacer(Modifier.height(8.dp))

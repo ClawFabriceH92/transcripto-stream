@@ -22,6 +22,7 @@ class AiAssistantTest {
         override var aiSummaryEnabled: Boolean = true,
         override var aiModel: String = "claude-opus-5",
         override var hasApiKey: Boolean = true,
+        override var aiProvider: String = "local",
     ) : AiSettings
 
     private class FakeTransport : ClaudeTransport {
@@ -191,6 +192,30 @@ class AiAssistantTest {
         val before = transport.calls.size
         assertEquals(AiAnswer.Failed("Transcription illisible — clé perdue ou fichier altéré"), ai.ask(file, emptyList(), "?"))
         assertEquals(before, transport.calls.size)
+    }
+
+    @Test
+    fun ollamaNeRecoitRienQuandLaSyntheseIAEstDesactivee() {
+        var appels = 0
+        val ollama = object : OllamaTransport {
+            override fun generer(url: String, modele: String, prompt: String): String {
+                appels += 1
+                return "## Points clés\n- Provision validée"
+            }
+        }
+        val assistant = AiAssistant(repo, settings, { key }, transport, ollama)
+
+        // Interrupteur « Synthèse rédigée par l'IA » désactivé : le fournisseur Ollama
+        // coché ne doit pas envoyer le verbatim sur le réseau.
+        settings.aiProvider = "ollama"
+        settings.aiSummaryEnabled = false
+        assertFalse(assistant.summarize(file).contains("modèle local"))
+        assertEquals(0, appels)
+
+        // Réactivé : le modèle du réseau reprend la main.
+        settings.aiSummaryEnabled = true
+        assertEquals("Synthèse par le modèle local prête", assistant.summarize(file))
+        assertEquals(1, appels)
     }
 
     @Test
