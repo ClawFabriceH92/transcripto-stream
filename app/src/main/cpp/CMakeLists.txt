@@ -1,8 +1,8 @@
 # Bibliothèque native de Transcripto Stream : whisper.cpp + ggml (statiques) et le pont
 # JNI, liés dans une seule libwhisper.so (nom attendu par System.loadLibrary("whisper")).
-# Compilée par le workflow .github/workflows/native.yml (NDK r27, arm64-v8a) ; les
-# builds Gradle continuent d'utiliser les .so pré-compilés tant que la chaîne n'est
-# pas branchée sur externalNativeBuild (voir CLAUDE.md, vague C).
+# Compilée par Gradle (externalNativeBuild, app/build.gradle.kts) pour arm64-v8a, et par
+# le workflow .github/workflows/native.yml (NDK r27) qui publie le .so utilisé en CI.
+# Modifier whisper_jni.cpp change donc bien le contenu de l'APK.
 cmake_minimum_required(VERSION 3.22)
 project(transcripto_whisper LANGUAGES C CXX)
 

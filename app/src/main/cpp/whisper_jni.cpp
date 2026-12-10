@@ -162,9 +162,15 @@ JNIEXPORT void JNICALL
 Java_com_transcripto_stream_stt_WhisperStreamEngine_nativeUnloadModel(
     JNIEnv * /*env*/, jobject /*thiz*/, jlong handle) {
 
-    if (handle) {
-        whisper_free(reinterpret_cast<whisper_context *>(handle));
+    if (!handle) return;
+    // Ne libérer qu'une fois : si le handle est celui du contexte global, le remettre
+    // à null AVANT whisper_free. Sans cela, un nativeLoadModel suivant (changement de
+    // modèle, repli sur l'embarqué, « Réessayer ») retrouvait un g_ctx pendant et le
+    // libérait une seconde fois → double free ggml (abort/SIGSEGV).
+    if (reinterpret_cast<whisper_context *>(handle) == g_ctx) {
+        g_ctx = nullptr;
     }
+    whisper_free(reinterpret_cast<whisper_context *>(handle));
 }
 
 } // extern "C"

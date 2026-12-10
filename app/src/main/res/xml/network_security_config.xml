@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Politique réseau de l'application.
+
+  Par défaut, tout le trafic doit être chiffré (HTTPS) : mises à jour GitHub,
+  téléchargement des modèles Whisper, API Claude.
+
+  Seule exception : la synthèse par le serveur Ollama du réseau domestique, qui
+  parle HTTP en clair sur le port 11434 (c'est le protocole d'Ollama). Le trafic
+  en clair n'est donc autorisé que vers des adresses explicitement listées ici.
+  Android ne sait pas exprimer un CIDR (192.168.0.0/16) dans ce fichier : chaque
+  hôte doit être nommé. Pour utiliser un autre serveur du LAN, ajouter son adresse
+  (ou son nom mDNS) ci-dessous — sinon l'app le refuse avec un message explicite.
+-->
+<network-security-config>
+
+    <base-config cleartextTrafficPermitted="false" />
+
+    <domain-config cleartextTrafficPermitted="true">
+        <!-- Serveur Ollama par défaut (cf. OllamaSummarizer.URL_DEFAUT) -->
+        <domain includeSubdomains="false">192.168.0.162</domain>
+        <!-- Boucle locale : serveur Ollama lancé sur l'appareil (Termux) -->
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+
+</network-security-config>

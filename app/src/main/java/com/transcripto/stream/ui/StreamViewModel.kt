@@ -1,10 +1,12 @@
 package com.transcripto.stream.ui
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.PersistableBundle
 import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -541,11 +543,21 @@ class StreamViewModel(
     // ================= PIN =================
 
     fun unlock(pin: String) {
+        val attente = settings.pinLockedForMs()
+        if (attente > 0) {
+            _pinError.value = "Trop d'essais — réessaie dans ${(attente + 999) / 1000} s"
+            return
+        }
         if (settings.verifyPin(pin)) {
             _locked.value = false
             _pinError.value = null
         } else {
-            _pinError.value = "Code incorrect"
+            val restant = settings.pinLockedForMs()
+            _pinError.value = if (restant > 0) {
+                "Code incorrect — réessaie dans ${(restant + 999) / 1000} s"
+            } else {
+                "Code incorrect"
+            }
         }
     }
 
@@ -1429,7 +1441,10 @@ class StreamViewModel(
     }
 
     fun setOllamaUrl(valeur: String) {
-        settings.ollamaUrl = valeur.trim().ifBlank { OllamaSummarizer.URL_DEFAUT }
+        val adresse = OllamaSummarizer.normaliser(valeur)
+        settings.ollamaUrl = adresse
+        // Validation immédiate (schéma, hôte du LAN) : l'erreur s'affiche sous le champ
+        _etatOllama.value = OllamaSummarizer.valider(adresse)
     }
 
     fun setOllamaModel(valeur: String) {
@@ -2009,7 +2024,13 @@ class StreamViewModel(
     fun copyText(text: String): Boolean {
         if (text.isBlank()) return false
         val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("transcription", text))
+        val clip = ClipData.newPlainText("transcription", text)
+        // Transcription confidentielle : marquée sensible pour qu'Android 13+ la masque
+        // dans l'aperçu du presse-papiers et ne la propose pas à l'historique/aux apps tierces.
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+        cm.setPrimaryClip(clip)
         return true
     }
 

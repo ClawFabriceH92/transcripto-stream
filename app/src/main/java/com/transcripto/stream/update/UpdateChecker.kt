@@ -48,7 +48,10 @@ object UpdateChecker {
             var best: UpdateInfo? = null
             for (i in 0 until releases.length()) {
                 val rel = releases.getJSONObject(i)
-                if (rel.optBoolean("draft")) continue
+                // Brouillons et préversions ne sont jamais proposés : la mise à jour
+                // s'installe toute seule sur Wi-Fi, une bêta publiée par erreur
+                // atteindrait tous les postes.
+                if (rel.optBoolean("draft") || rel.optBoolean("prerelease")) continue
                 val tag = rel.optString("tag_name", "").removePrefix("v")
                 val assets = rel.optJSONArray("assets") ?: continue
                 for (j in 0 until assets.length()) {

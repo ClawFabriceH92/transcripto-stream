@@ -59,6 +59,19 @@ class UpdateCheckerTest {
     }
 
     @Test
+    fun `parseReleases - ignore les preversions`() {
+        val json = """
+            [
+              {"tag_name": "v9.9.9", "prerelease": true,
+               "assets": [{"name": "transcripto-stream-v9.9.9.apk", "browser_download_url": "https://x/9.9.9.apk"}]},
+              {"tag_name": "v0.15.5", "draft": false, "prerelease": false,
+               "assets": [{"name": "transcripto-stream-v0.15.5.apk", "browser_download_url": "https://x/0.15.5.apk"}]}
+            ]
+        """.trimIndent()
+        assertEquals("0.15.5", UpdateChecker.parseReleases(json)?.versionName)
+    }
+
+    @Test
     fun `parseReleases - vide`() {
         assertNull(UpdateChecker.parseReleases("[]"))
         assertNull(UpdateChecker.parseReleases("pas du json"))
