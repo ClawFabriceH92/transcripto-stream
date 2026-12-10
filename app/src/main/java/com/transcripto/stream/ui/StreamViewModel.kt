@@ -1,10 +1,12 @@
 package com.transcripto.stream.ui
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.PersistableBundle
 import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -2022,7 +2024,13 @@ class StreamViewModel(
     fun copyText(text: String): Boolean {
         if (text.isBlank()) return false
         val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("transcription", text))
+        val clip = ClipData.newPlainText("transcription", text)
+        // Transcription confidentielle : marquée sensible pour qu'Android 13+ la masque
+        // dans l'aperçu du presse-papiers et ne la propose pas à l'historique/aux apps tierces.
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+        cm.setPrimaryClip(clip)
         return true
     }
 
