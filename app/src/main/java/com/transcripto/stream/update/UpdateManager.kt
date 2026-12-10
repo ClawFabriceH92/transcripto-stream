@@ -1,6 +1,8 @@
 package com.transcripto.stream.update
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.content.pm.SigningInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import kotlinx.coroutines.CoroutineScope
@@ -16,6 +18,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
@@ -158,13 +161,51 @@ object UpdateManager {
             capacites.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }.getOrDefault(false)
 
-    /** L'APK déjà présent pour [version], s'il s'agit vraiment d'un APK. */
+    /** L'APK déjà présent pour [version], s'il s'agit vraiment d'un APK signé par la même clé. */
     private fun fichierValide(context: Context, version: String): File? {
         val fichier = File(File(context.filesDir, DIR), "transcripto-stream-v$version.apk")
         if (!fichier.exists() || fichier.length() == 0L) return null
         val entete = ByteArray(2)
         runCatching { fichier.inputStream().use { it.read(entete) } }.getOrNull()
-        return if (String(entete) == "PK") fichier else null
+        if (String(entete) != "PK") return null
+        return runCatching {
+            verifierSignature(context, fichier)
+            fichier
+        }.getOrNull()
+    }
+
+    /**
+     * Vérifie que l'APK porte bien le paquet de l'app et la même signature que la
+     * version installée. Sans ce contrôle, une release GitHub compromise (jeton,
+     * compte, action) ferait installer du code arbitraire avec les permissions de
+     * l'app : accès à tous les enregistrements et à la clé API Anthropic.
+     */
+    private fun verifierSignature(context: Context, apk: File) {
+        val pm = context.packageManager
+        @Suppress("DEPRECATION")
+        val flags = PackageManager.GET_SIGNING_CERTIFICATES
+        @Suppress("DEPRECATION")
+        val archive = pm.getPackageArchiveInfo(apk.absolutePath, flags)
+            ?: error("APK illisible")
+        if (archive.packageName != context.packageName) {
+            error("APK d'une autre application (${archive.packageName}) — mise à jour refusée")
+        }
+        @Suppress("DEPRECATION")
+        val installee = pm.getPackageInfo(context.packageName, flags)
+        val attendues = empreintes(installee.signingInfo)
+        val fournies = empreintes(archive.signingInfo)
+        if (attendues.isEmpty() || fournies.isEmpty() || attendues != fournies) {
+            error("signature de l'APK différente de l'application installée — mise à jour refusée")
+        }
+    }
+
+    /** Empreintes SHA-256 des certificats de signature d'un APK ou de l'app installée. */
+    private fun empreintes(info: SigningInfo?): Set<String> {
+        val signataires = info?.apkContentsSigners ?: return emptySet()
+        return signataires.mapTo(HashSet()) { signature ->
+            MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+        }
     }
 
     /** Version installée, lue au package (le module n'a pas de BuildConfig). */
@@ -225,6 +266,11 @@ object UpdateManager {
             if (String(entete) != "PK") {
                 cible.delete()
                 error("fichier téléchargé invalide (ce n'est pas un APK)")
+            }
+            // Authenticité : même paquet, même certificat que l'app installée
+            runCatching { verifierSignature(context, cible) }.onFailure { erreur ->
+                cible.delete()
+                throw erreur
             }
             cible
         }
